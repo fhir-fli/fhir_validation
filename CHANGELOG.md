@@ -47,6 +47,7 @@ cache cannot expand (currencies, mime types) are reported invalid.
   of that name (`ExampleScenario.instance`) was taken for a resource.
 - `hasErrors` counts missing required elements. A resource missing
   `AuditEvent.recorded` had errors and `hasErrors` false.
+- Tests run on fhir_r4_validation 0.15.0 (dev dependency).
 
 ## [0.13.2]
 
