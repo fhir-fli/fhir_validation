@@ -84,8 +84,10 @@ void main() {
     });
 
     test('a best-practice constraint is a warning', () async {
+      // Not keyed dom-6: HL7's validator evaluates dom-6 by its own
+      // expression, not the one given here (expression_fixer.dart).
       final r = await failing({
-        'key': 'dom-6',
+        'key': 'x-bp',
         'severity': 'warning',
         'extension': [
           {

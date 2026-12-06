@@ -11,8 +11,14 @@ class ValidationResults {
   final List<ValidationDiagnostics> missingResults = <ValidationDiagnostics>[];
 
   /// returns if the results have any errors
+  ///
+  /// A missing required element is held apart in [missingResults] until the
+  /// results are written out ([toJson], [toOperationOutcomeJson]); it is an
+  /// error all the same. It was not counted here, so a resource missing
+  /// AuditEvent.recorded (min 1) reported no errors.
   bool get hasErrors =>
-      results.any((element) => element.severity == Severity.error);
+      results.any((element) => element.severity == Severity.error) ||
+      missingResults.any((element) => element.severity == Severity.error);
 
   /// Add a result to the list of results
   void addResult(Node? node, String newItem, Severity severity) {
