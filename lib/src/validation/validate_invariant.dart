@@ -1,6 +1,7 @@
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart';
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/validation/expression_fixer.dart';
 
 /// Validates the invariants of a [Node] against the corresponding
 /// [ElementNode].
@@ -12,11 +13,23 @@ Future<ValidationResults> validateInvariants({
   String? url,
   required ResourceCache resourceCache,
   ObjectNode? root,
+  Map<String, ElementNode>? elements,
 }) async {
   final constraints = element.constraints;
   if (constraints.isEmpty) return results;
 
-  if (element.types.isEmpty || element.path.isEmpty) {
+  // A choice of type, `value[x]`: the one type the property's name gives
+  // (`valueString` is a string). Built as each of its types in turn, every
+  // type but one failed, and each failure was reported.
+  final typeCodes =
+      element.path.endsWith('[x]')
+          ? [
+            if (findCode(element, node.path.replaceAll(RegExp(r'\[\d+\]$'), ''))
+                case final String code)
+              code,
+          ]
+          : typeCodesOf(element, elements);
+  if (typeCodes.isEmpty || element.path.isEmpty) {
     results.addResult(
       node,
       'Element type or path is missing for node: ${node.path}',
@@ -39,47 +52,57 @@ Future<ValidationResults> validateInvariants({
           : [(node, value)];
 
   for (final (itemNode, itemValue) in items) {
-    final context = _contextFor(model, itemNode, element, itemValue, results);
+    final context = _contextFor(
+      model,
+      itemNode,
+      element,
+      typeCodes,
+      itemValue,
+      results,
+    );
     // A value that could not be built has had its problem reported; its
     // constraints cannot be evaluated, and saying so for each one only
     // repeats that problem.
     if (context == null) continue;
     for (final constraint in constraints) {
-      final expression = constraint.expression;
-      if (expression != null) {
-        if (!_constraintsIDontWantToDo(itemNode, expression)) {
-          final bool holds;
-          try {
-            holds = await _evaluateConstraint(
-              model,
-              resourceCache,
-              context,
-              expression,
-              resource:
-                  root == null ? null : _resourceOf(model, root, itemNode),
-              rootResource: root == null ? null : _rootResourceOf(model, root),
-            );
-          } on Object catch (e) {
-            // An expression the engine cannot evaluate is reported, not
-            // thrown: one constraint must not end the whole validation.
-            results.addResult(
-              itemNode,
-              withUrlIfExists(
-                'Constraint ${constraint.key ?? expression} could not be '
-                'evaluated: $e',
-                url,
-              ),
-              Severity.error,
-            );
-            continue;
-          }
-          if (!holds) {
-            results.addResult(
-              itemNode,
-              withUrlIfExists(_failed(constraint), url),
-              _severity(constraint),
-            );
-          }
+      final published = constraint.expression;
+      if (published != null) {
+        // As HL7's validator evaluates it (expression_fixer.dart).
+        final expression = fixedExpression(
+          published,
+          constraint.key,
+          model.fhirVersion,
+        );
+        final bool holds;
+        try {
+          holds = await _evaluateConstraint(
+            model,
+            resourceCache,
+            context,
+            expression,
+            resource: root == null ? null : _resourceOf(model, root, itemNode),
+            rootResource: root == null ? null : _rootResourceOf(model, root),
+          );
+        } on Object catch (e) {
+          // An expression the engine cannot evaluate is reported, not
+          // thrown: one constraint must not end the whole validation.
+          results.addResult(
+            itemNode,
+            withUrlIfExists(
+              'Constraint ${constraint.key ?? expression} could not be '
+              'evaluated: $e',
+              url,
+            ),
+            Severity.error,
+          );
+          continue;
+        }
+        if (!holds) {
+          results.addResult(
+            itemNode,
+            withUrlIfExists(_failed(constraint), url),
+            _severity(constraint),
+          );
         }
       } else {
         results.addResult(
@@ -119,7 +142,12 @@ Severity _severity(ElementConstraint constraint) {
 /// node itself.
 Object? _valueOf(Node node, ElementNode element) {
   final dynamic raw = _nodeToMap(node);
-  final key = element.path.split('.').last;
+  // A choice of type is held under its typed name (`valueString`), never
+  // under `value[x]`.
+  var key = element.path.split('.').last;
+  if (key.endsWith('[x]')) {
+    key = node.path.split('.').last.replaceAll(RegExp(r'\[\d+\]$'), '');
+  }
   return raw is Map<String, dynamic> ? raw[key] ?? raw : raw;
 }
 
@@ -137,43 +165,43 @@ FhirNode? _contextFor(
   ValidationModel<FhirNode> model,
   Node node,
   ElementNode element,
+  List<String> typeCodes,
   Object? extractedContext,
   ValidationResults results,
 ) {
   if (extractedContext is Map<String, dynamic>) {
-    // A contained resource: the element's type is `Resource`, and the
-    // resource names its own type.
-    if (extractedContext['resourceType'] is String) {
-      try {
-        return model.fromJson(extractedContext);
-      } on Object catch (e) {
-        if (_aPartWasReported(node, results)) return null;
-        results.addResult(
-          node,
-          'Type conversion failed: Unable to read the resource. Error: $e',
-          Severity.error,
-        );
-        return null;
-      }
-    }
     // An element typed Element or BackboneElement is a structure defined
     // inline by this element (DataRequirement.codeFilter,
     // Questionnaire.item). Built as that base type it keeps only id and
     // extensions, so its constraints would see none of its own children
     // (measured: drq-1 failed on every codeFilter that has a path). Its
     // constraints are evaluated over the JSON as written, as HL7's
-    // validator evaluates them over its own element tree.
-    for (final type in element.types) {
-      if (type.code == 'Element' || type.code == 'BackboneElement') {
-        return JsonNode(extractedContext, type.code);
+    // validator evaluates them over its own element tree. Such a structure
+    // may have a property named resourceType of its own
+    // (ExampleScenario.instance) and is still not a resource.
+    for (final code in typeCodes) {
+      if (code == 'Element' || code == 'BackboneElement') {
+        return JsonNode(extractedContext, code);
       }
+    }
+    // A resource: the one being validated, a contained one, a Bundle
+    // entry's. It is the same object as %resource and %rootResource, so
+    // `%rootResource != $this` (dom-6, as HL7 evaluates it) compares a
+    // resource with itself. Built twice, the two copies were compared
+    // field by field, and fhir_r4 0.14 throws comparing a dateTime that has
+    // only an extension (ActivityDefinition example, timingTiming.event).
+    // A resource the model refuses is evaluated over its JSON; its problem
+    // is reported where the structure checks find it.
+    if (extractedContext['resourceType'] is String) {
+      final value = node is PropertyNode ? node.value : node;
+      return _asResource(model, value ?? node);
     }
   }
 
   var reported = false;
-  for (final type in element.types) {
+  for (final code in typeCodes) {
     try {
-      final context = model.fromType(extractedContext, type.code);
+      final context = model.fromType(extractedContext, code);
       if (context != null) {
         return context;
       }
@@ -186,7 +214,7 @@ FhirNode? _contextFor(
         node,
         'Type conversion failed: Unable to convert '
         '${extractedContext.runtimeType} '
-        'to FHIR type "${type.code}". Error: $e',
+        'to FHIR type "$code". Error: $e',
         Severity.error,
       );
       reported = true;
@@ -199,9 +227,9 @@ FhirNode? _contextFor(
   // them over its own element tree whatever a model makes of the value
   // (txt-1 on a narrative with a javascript: link). Whether the value
   // itself is valid is the primitive checks' question.
-  for (final type in element.types) {
-    if (_isPrimitiveType(type.code) && _isJsonScalar(extractedContext)) {
-      return JsonNode(extractedContext, type.code);
+  for (final code in typeCodes) {
+    if (_isPrimitiveType(code) && _isJsonScalar(extractedContext)) {
+      return JsonNode(extractedContext, code);
     }
   }
 
@@ -294,26 +322,6 @@ Map<String, dynamic> _objectNodeToMap(ObjectNode node) {
 
 List<dynamic> _arrayNodeToList(ArrayNode node) {
   return node.children.map(_nodeToMap).toList();
-}
-
-bool _constraintsIDontWantToDo(Node node, String expression) {
-  const skippedConstraints = {
-    'Observation.subject': [
-      // ignore: no_adjacent_strings_in_list
-      "reference.startsWith('#').not() or "
-          "(reference.substring(1).trace('url') in "
-          "%rootResource.contained.id.trace('ids')) or "
-          "(reference='#' and %rootResource!=%resource)",
-    ],
-    'extension.exists() != value.exists()': <String>[],
-  };
-
-  for (final entry in skippedConstraints.entries) {
-    if (node.path.startsWith(entry.key) && entry.value.contains(expression)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /// The resources built for one validation run, by the AST node they came

@@ -134,6 +134,7 @@ Future<ValidationResults> _objectNode(
       results: newResults,
       resourceCache: run.resourceCache,
       root: run.root,
+      elements: elements,
     );
   }
 
@@ -218,7 +219,7 @@ Future<ValidationResults> _propertyNode(
   );
 
   // Skip validation if the node represents a resource type.
-  if (_isAResourceType(run, node, element)) {
+  if (_isAResourceType(run, node, element, originalPath, replacePath)) {
     return newResults;
   }
 
@@ -244,6 +245,7 @@ Future<ValidationResults> _propertyNode(
       results: newResults,
       resourceCache: run.resourceCache,
       root: run.root,
+      elements: elements,
     );
   } else {
     // Add an error if no matching element is found.
@@ -358,6 +360,26 @@ Future<ValidationResults> _withCode(
   Map<String, ElementNode> elements,
   ValidationResults results,
 ) async {
+  // A BackboneElement: R4B StructureDefinition-BackboneElement.json
+  // (hl7.fhir.r4b.core#4.3.0, description): "Base definition for all
+  // elements that are defined inside a resource - but not those in a data
+  // type." Its children are defined in the resource's own snapshot under its
+  // path (StructureDefinition-AuditEvent.json: AuditEvent.source.site,
+  // .observer, .type), so they are checked against the resource's elements,
+  // whether it occurs once (an object) or repeats (an array, handled with
+  // the primitives below). The object threw "Primitive element is not a
+  // Primitive or a List".
+  if (code.toLowerCase() == 'backboneelement' && node.value is ObjectNode) {
+    return _objectNode(
+      run,
+      url,
+      node.value! as ObjectNode,
+      originalPath,
+      replacePath,
+      elements,
+      results,
+    );
+  }
   if (isPrimitiveType(code)) {
     return _codeIsPrimitiveType(
       run,
@@ -703,14 +725,26 @@ ValidationResults _checkDateTimeFormats(
   return results;
 }
 
-/// Determines if a node represents a resource type.
-///
-/// Checks if the node is a PropertyNode with a `resourceType` key matching
-/// known types.
-bool _isAResourceType(_Run run, PropertyNode node, ElementNode? element) =>
+/// Whether [node] is a resource's own `resourceType`, which no element
+/// definition lists: a known resource type, on the object a definition
+/// starts at (the resource being validated, or one inside it validated
+/// against its own definition). A property of that name inside a section
+/// (ExampleScenario.instance has a resourceType element of its own) is
+/// checked like any other.
+bool _isAResourceType(
+  _Run run,
+  PropertyNode node,
+  ElementNode? element,
+  String originalPath,
+  String replacePath,
+) =>
     element == null &&
     node.value is LiteralNode &&
     node.key?.value == 'resourceType' &&
+    '.'
+            .allMatches(cleanLocalPath(originalPath, replacePath, node.path))
+            .length ==
+        1 &&
     run.model.resourceTypeNames.contains((node.value! as LiteralNode).value);
 
 /// Finds a polymorphic element definition that matches a given path.

@@ -44,23 +44,64 @@ String _stripIndexes(String path) {
   return path.replaceAll(regex, '');
 }
 
-/// Extracts all ElementDefinition entries from a StructureDefinition,
-/// merging elements from both the `snapshot` and `differential` components,
-/// keyed by path.
+/// The ElementDefinitions of a StructureDefinition, keyed by path: its
+/// snapshot, or its differential when it has no snapshot.
+///
+/// The definitions of the two, verbatim from
+/// StructureDefinition-StructureDefinition.json (hl7.fhir.r4b.core#4.3.0,
+/// read 2026-12-06):
+/// - StructureDefinition.snapshot: "A snapshot view is expressed in a
+///   standalone form that can be used and interpreted without considering
+///   the base StructureDefinition."
+/// - StructureDefinition.differential: "A differential view is expressed
+///   relative to the base StructureDefinition - a statement of differences
+///   that it applies."
+/// The differential used to be laid over the snapshot, path by path, so an
+/// element it repeats lost what only the snapshot holds: Observation's root
+/// element kept obs-6 and obs-7 and lost the dom-2 to dom-6 it inherits.
 Map<String, ElementNode> extractElements(FhirNode structureDefinition) {
-  final map = <String, ElementNode>{};
-  for (final part in ['snapshot', 'differential']) {
-    final elements =
-        structureDefinition
-            .getChildByName(part)
-            ?.getChildrenByName('element') ??
-        const <FhirNode>[];
-    for (final element in elements) {
-      final node = ElementNode(element);
-      map[node.path] = node;
+  List<FhirNode> elementsOf(String part) =>
+      structureDefinition.getChildByName(part)?.getChildrenByName('element') ??
+      const <FhirNode>[];
+  final snapshot = elementsOf('snapshot');
+  return {
+    for (final element
+        in snapshot.isNotEmpty ? snapshot : elementsOf('differential'))
+      ElementNode(element).path: ElementNode(element),
+  };
+}
+
+/// The type codes of [element]. A definition's first element has no type
+/// and names the type it defines by its path. The two constraints, verbatim
+/// from StructureDefinition-StructureDefinition.json
+/// (hl7.fhir.r4b.core#4.3.0, read 2026-12-06):
+/// - sdf-15: "The first element in a snapshot has no type unless model is a
+///   logical model".
+/// - sdf-11: "If there's a type, its content must match the path name in
+///   the first element of a snapshot".
+///
+/// An element with a contentReference (`Questionnaire.item.item`) has no
+/// type of its own either: it takes the referenced element's, found in
+/// [elements]. ElementDefinition.contentReference (same package, read
+/// 2026-12-06): "ContentReferences bring across all the rules that are in
+/// the ElementDefinition for the element".
+List<String> typeCodesOf(
+  ElementNode element, [
+  Map<String, ElementNode>? elements,
+]) {
+  final codes = [for (final t in element.types) t.code];
+  final path = element.path;
+  if (codes.isNotEmpty) return codes;
+  if (path.isNotEmpty && !path.contains('.')) return [path];
+  final reference = element.contentReference;
+  if (reference != null && elements != null) {
+    // R4B: "#Questionnaire.item"; a canonical URL before the # in R5.
+    final target = elements[reference.substring(reference.indexOf('#') + 1)];
+    if (target != null && target.contentReference == null) {
+      return typeCodesOf(target, elements);
     }
   }
-  return map;
+  return codes;
 }
 
 /// The fully qualified URL of a StructureDefinition, with its version
