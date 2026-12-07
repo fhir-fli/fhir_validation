@@ -1281,20 +1281,27 @@ Token? parseString(String input, int oldIndex, int line, int column) {
         }
 
       case _StringState.ESCAPE:
+        // RFC 8259 section 7: an escape stands for the character it names.
+        // The letter itself was written (`\n` read as "n", `\u00e9` as
+        // "00e9"), so a narrative's line breaks and every escaped
+        // character reached the checks as other text.
         if (escapes.containsKey(char)) {
           index++;
           if (char == 'u') {
-            for (var i = 0; i < 4; i++) {
-              final curChar = input[index];
-              if (curChar != '' && isHex(curChar)) {
-                stringBuffer.write(curChar);
-                index++;
-              } else {
-                return null;
-              }
-            }
+            if (index + 4 > input.length) return null;
+            final hex = input.substring(index, index + 4);
+            if (!hex.split('').every(isHex)) return null;
+            stringBuffer.writeCharCode(int.parse(hex, radix: 16));
+            index += 4;
           } else {
-            stringBuffer.write(char);
+            stringBuffer.write(switch (char) {
+              'b' => '\b',
+              'f' => '\f',
+              'n' => '\n',
+              'r' => '\r',
+              't' => '\t',
+              _ => char,
+            });
           }
           state = _StringState.START_QUOTE_OR_CHAR;
         } else {

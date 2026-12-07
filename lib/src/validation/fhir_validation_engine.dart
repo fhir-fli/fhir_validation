@@ -101,7 +101,6 @@ class FhirValidationEngine {
     required ResourceCache resourceCache,
   }) async {
     final results = ValidationResults();
-    final elements = extractElements(structureDefinition);
     Node node;
     try {
       node = parse(jsonEncode(structureToValidate), Settings(), type);
@@ -119,52 +118,17 @@ class FhirValidationEngine {
         Severity.error,
       );
     }
-    final url = structureDefinitionUrl(structureDefinition) ?? '';
 
-    // Step 1: Validate structure
-    results
-      ..combineResults(
-        await validateStructure(
-          model: model,
-          node: node,
-          elements: elements,
-          type: type,
-          url: url,
-          resourceCache: resourceCache,
-        ),
-      )
-      // Step 2: Validate cardinality
-      ..combineResults(
-        await validateCardinality(
-          node: node,
-          elements: elements,
-          url: url,
-          originalPath: type,
-          replacePath: type,
-          results: results,
-          resourceCache: resourceCache,
-        ),
-      )
-      // Step 3: Validate bindings
-      ..combineResults(
-        await validateBindings(
-          node: node,
-          elements: elements,
-          results: results,
-          resourceCache: resourceCache,
-        ),
-      )
-      // Step 4: Validate extensions
-      ..combineResults(
-        await validateExtensions(
-          model: model,
-          node: node,
-          elements: elements,
-          results: results,
-          resourceCache: resourceCache,
-        ),
-      );
-
+    // One walk makes every check, element by element, down through data
+    // types and the resources held inside this one (instance_walker.dart).
+    await walkResource(
+      model: model,
+      resourceCache: resourceCache,
+      node: node,
+      results: results,
+      checks: InstanceCheck.values.toSet(),
+      structureDefinition: structureDefinition,
+    );
     return results;
   }
 }

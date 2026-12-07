@@ -1,0 +1,621 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:fhir_node/fhir_node.dart';
+import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
+import 'package:fhir_validation/fhir_validation.dart';
+import 'package:test/test.dart';
+
+/// False errors found by validating all 3,022 examples of
+/// hl7.fhir.r4b.core#4.3.0 (examples HL7 publishes as valid) with
+/// fhir_validation 0.13.3 on 2026-12-06: 511 came back clean, and the rest
+/// carried 283,474 errors. Each group below is one cause, shown with the
+/// shape of the example it was found in, and each also checks that a real
+/// error of the same kind is still reported. Definitions are the files in
+/// test/fixtures/r4b, copied unchanged from the package (CC0-1.0).
+void main() {
+  final cache = CanonicalResourceCache();
+  for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
+    cache.see(
+      JsonNode.resource(
+        jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+      ),
+    );
+  }
+  const engine = FhirValidationEngine(r4Validation);
+
+  Future<ValidationResults> validate(Map<String, dynamic> resource) =>
+      engine.validateFhirMap(
+        structureToValidate: resource,
+        resourceCache: cache,
+      );
+
+  List<String> issues(ValidationResults r, String level) => [
+    for (final d in r.toJson()[level] as List<ValidationDiagnostics>)
+      '${d.path}: ${d.diagnostics}',
+  ];
+  List<String> errors(ValidationResults r) => issues(r, 'error');
+
+  const dar = 'http://hl7.org/fhir/StructureDefinition/data-absent-reason';
+
+  group('a section inside a data type (Timing.repeat)', () {
+    // Timing.repeat is defined in StructureDefinition-Timing.json with type
+    // Element: its children are Timing's own. It was looked up in the
+    // resource's definitions (~209,000 errors in 1,027 examples:
+    // ElementDefinition.type, Dosage.doseAndRate, Timing.repeat,
+    // DataRequirement.codeFilter).
+    Map<String, dynamic> observation(Map<String, dynamic> repeat) => {
+      'resourceType': 'Observation',
+      'status': 'final',
+      'code': {'text': 'x'},
+      'effectiveTiming': {'repeat': repeat},
+    };
+
+    test('its children are found', () async {
+      final r = await validate(
+        observation({'frequency': 1, 'period': 1, 'periodUnit': 'd'}),
+      );
+      expect(errors(r), isNot(contains(contains('Element not found'))));
+    });
+    test('a child it does not have is still an error', () async {
+      final r = await validate(observation({'nonsense': 1}));
+      expect(
+        errors(r),
+        contains(
+          contains(
+            'Observation.effectiveTiming.repeat.nonsense: Element not found',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('a resource inside a Bundle', () {
+    // Bundle.entry.resource is of type Resource: the entry is checked
+    // against the definition its resourceType names, not Bundle's (69,152
+    // errors in 51 examples).
+    Map<String, dynamic> bundle(Map<String, dynamic> patient) => {
+      'resourceType': 'Bundle',
+      'type': 'collection',
+      'entry': [
+        {'fullUrl': 'urn:uuid:1', 'resource': patient},
+      ],
+    };
+
+    test('is checked against its own definition', () async {
+      final r = await validate(
+        bundle({
+          'resourceType': 'Patient',
+          'active': true,
+          'gender': 'female',
+        }),
+      );
+      expect(errors(r), isNot(contains(contains('Element not found'))));
+    });
+    test('an element its definition lacks is still an error', () async {
+      final r = await validate(
+        bundle({'resourceType': 'Patient', 'status': 'final'}),
+      );
+      expect(
+        errors(r),
+        contains(
+          contains('Bundle.entry[0].resource.status: Element not found'),
+        ),
+      );
+    });
+  });
+
+  group('a contained resource', () {
+    // 2,159 errors in 262 examples.
+    Map<String, dynamic> observation(Map<String, dynamic> contained) => {
+      'resourceType': 'Observation',
+      'contained': [contained],
+      'status': 'final',
+      'code': {'text': 'x'},
+      'subject': {'reference': '#p1'},
+    };
+
+    test('is checked against its own definition', () async {
+      final r = await validate(
+        observation({
+          'resourceType': 'Patient',
+          'id': 'p1',
+          'active': true,
+          'birthDate': '1974-12-25',
+        }),
+      );
+      expect(errors(r), isNot(contains(contains('Element not found'))));
+    });
+    test('an element its definition lacks is still an error', () async {
+      final r = await validate(
+        observation({'resourceType': 'Patient', 'id': 'p1', 'code': 'x'}),
+      );
+      expect(
+        errors(r),
+        contains(contains('Observation.contained[0].code: Element not found')),
+      );
+    });
+  });
+
+  group('an element defined by reference to another (item.item)', () {
+    // Questionnaire.item.item has contentReference #Questionnaire.item.
+    Map<String, dynamic> questionnaire(Map<String, dynamic> inner) => {
+      'resourceType': 'Questionnaire',
+      'status': 'draft',
+      'item': [
+        {
+          'linkId': '1',
+          'type': 'group',
+          'item': [inner],
+        },
+      ],
+    };
+
+    test('its children are found', () async {
+      final r = await validate(
+        questionnaire({'linkId': '1.1', 'type': 'string', 'text': 'Name'}),
+      );
+      expect(errors(r), isNot(contains(contains('Element not found'))));
+    });
+    test('a child it does not have is still an error', () async {
+      final r = await validate(
+        questionnaire({'linkId': '1.1', 'type': 'string', 'bogus': 1}),
+      );
+      expect(
+        errors(r),
+        contains(contains('item[0].item[0].bogus: Element not found')),
+      );
+    });
+  });
+
+  group("a primitive's _ partner", () {
+    // R4B json.html 2.6.2.3 (read 2026-12-06): "a JSON property with _
+    // prepended to the name of the element, which, if present, contains
+    // the value's id and/or extensions". `_birthDate` was "not found".
+    test('is the same element as the value', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        '_birthDate': {
+          'extension': [
+            {'url': dar, 'valueCode': 'unknown'},
+          ],
+        },
+      });
+      expect(errors(r), isEmpty);
+    });
+    test('beside an element that has no such name is an error', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        '_nonsense': {'id': 'x'},
+      });
+      expect(errors(r), contains(contains('Patient._nonsense: Element not')));
+    });
+  });
+
+  group('a null in a repeating primitive', () {
+    // json.html, same section: "when one of the repeating elements has no
+    // value, it is represented in the first array using a null". Found in
+    // ActivityDefinition examples, timingTiming.event: [null] with
+    // _event carrying a cqf-expression.
+    Map<String, dynamic> observation(List<Object?> event, [Object? partner]) =>
+        {
+          'resourceType': 'Observation',
+          'status': 'final',
+          'code': {'text': 'x'},
+          'effectiveTiming': {
+            'event': event,
+            if (partner != null) '_event': partner,
+          },
+        };
+
+    test('with its _ partner holding the extension, is valid', () async {
+      final r = await validate(
+        observation(
+          [null],
+          [
+            {
+              'extension': [
+                {'url': dar, 'valueCode': 'unknown'},
+              ],
+            },
+          ],
+        ),
+      );
+      expect(errors(r), isEmpty);
+    });
+    test('with nothing beside it, is an error', () async {
+      final r = await validate(observation([null]));
+      expect(errors(r), contains(contains('event[0]: Invalid value')));
+    });
+  });
+
+  group('a partial date', () {
+    // StructureDefinition-date.json, date.value regex: a year, or a year
+    // and month, is a date. "2004" and "2012-01" were rejected because
+    // the check used Dart's DateTime.parse.
+    for (final date in ['1974', '1974-12', '1974-12-25']) {
+      test('$date is a date', () async {
+        final r = await validate({
+          'resourceType': 'Patient',
+          'birthDate': date,
+        });
+        expect(errors(r), isEmpty);
+      });
+    }
+    test('1974-13 is not', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'birthDate': '1974-13',
+      });
+      expect(errors(r), contains(contains('not a valid date format')));
+    });
+  });
+
+  group('a code from a code system the cache does not hold', () {
+    // ValueSet-mimetypes.json includes all of urn:ietf:bcp:13, which no
+    // package carries; every code was "not valid" (280 errors across
+    // currencies and mime types). HL7 (InstanceValidator
+    // checkPrimitiveBindingValue): CODESYSTEM_UNSUPPORTED is a warning,
+    // "A definition for CodeSystem '{0}' could not be found, so the code
+    // cannot be validated".
+    test('is a warning that it was not checked, not an error', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'photo': [
+          {'contentType': 'image/jpeg', 'url': 'http://example.org/p.jpg'},
+        ],
+      });
+      expect(errors(r), isEmpty);
+      expect(
+        issues(r, 'warning'),
+        contains(contains("CodeSystem 'urn:ietf:bcp:13' could not be found")),
+      );
+    });
+    test('a code outside a value set the cache can list is an error', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        '_birthDate': {
+          'extension': [
+            {'url': dar, 'valueCode': 'not-a-reason'},
+          ],
+        },
+      });
+      expect(errors(r), contains(contains('"not-a-reason" is not valid')));
+    });
+  });
+
+  group('an extension', () {
+    // validateExtensions looked only at the top level and reported every
+    // `extension` array as "Extension must be an ObjectNode" (1,952
+    // errors, 1,950 examples).
+    test('in an array, known, with the type it allows, is valid', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'extension': [
+          {'url': dar, 'valueCode': 'unknown'},
+        ],
+      });
+      expect(errors(r), isEmpty);
+    });
+    test('with a type its definition does not allow is an error', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'extension': [
+          {'url': dar, 'valueString': 'unknown'},
+        ],
+      });
+      expect(
+        errors(r),
+        contains(contains('allows for the types [code] but found type string')),
+      );
+    });
+  });
+
+  group('%resource inside a Bundle entry', () {
+    // R4B fhirpath.html 2.9.1.4: "%resource // the resource that contains
+    // the original node". HL7's validator makes an entry's resource both
+    // %resource and %rootResource (ValidationContext.forEntry). Read as the
+    // Bundle, every StructureDefinition in dataelements.json and
+    // extension-definitions.json failed sdf-8 or sdf-8a (1,070 errors).
+    Map<String, dynamic> bundle(String firstPath) => {
+      'resourceType': 'Bundle',
+      'type': 'collection',
+      'entry': [
+        {
+          'resource': {
+            'resourceType': 'StructureDefinition',
+            'url': 'http://example.org/StructureDefinition/p',
+            'name': 'P',
+            'status': 'draft',
+            'kind': 'resource',
+            'abstract': false,
+            'type': 'Patient',
+            'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Patient',
+            'derivation': 'constraint',
+            'snapshot': {
+              'element': [
+                {'id': firstPath, 'path': firstPath},
+                {'id': '$firstPath.active', 'path': '$firstPath.active'},
+              ],
+            },
+          },
+        },
+      ],
+    };
+
+    test('is the entry: sdf-8 holds for a Patient profile', () async {
+      final r = await validate(bundle('Patient'));
+      expect(errors(r), isNot(contains(contains('(sdf-8)'))));
+    });
+    test('a snapshot that starts with another type fails sdf-8', () async {
+      final r = await validate(bundle('Observation'));
+      expect(errors(r), contains(contains('(sdf-8)')));
+    });
+    test('dom-3 looks for the reference inside the entry only', () async {
+      // A contained resource referred to only from another entry is not
+      // referred to from the resource that contains it.
+      final r = await validate({
+        'resourceType': 'Bundle',
+        'type': 'collection',
+        'entry': [
+          {
+            'resource': {
+              'resourceType': 'Patient',
+              'contained': [
+                {'resourceType': 'Patient', 'id': 'x', 'active': true},
+              ],
+              'active': true,
+            },
+          },
+          {
+            'resource': {
+              'resourceType': 'Observation',
+              'status': 'final',
+              'code': {'text': 'x'},
+              'subject': {'reference': '#x'},
+            },
+          },
+        ],
+      });
+      expect(errors(r), contains(contains('(dom-3)')));
+    });
+  });
+
+  group('base64Binary', () {
+    // HL7 checks it by counting, not by the type's regex, which recursed
+    // per four characters in Dart: Stack Overflow on the 4.6 MB
+    // Library.content.data of library-fhir-model-definition.
+    Map<String, dynamic> patient(String data) => {
+      'resourceType': 'Patient',
+      'photo': [
+        {'contentType': 'image/png', 'data': data},
+      ],
+    };
+
+    test('a 4.8 MB value is checked without overflowing', () async {
+      final r = await validate(patient('QUJD' * 1200000));
+      expect(errors(r), isEmpty);
+    });
+    test('characters not in fours are an error', () async {
+      final r = await validate(patient('QUJ'));
+      expect(errors(r), contains(contains("'QUJ' is not a valid Base64")));
+    });
+  });
+
+  group('an extension the cache does not hold', () {
+    // HL7's InstanceValidator.checkExtension with default settings: the
+    // urls of its own build (BuildExtensions) pass without a word, as do
+    // nema.org and HL7's tools extensions; anything else is an error.
+    Future<List<String>> all(String url) async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'extension': [
+          {'url': url, 'valueString': 'x'},
+        ],
+      });
+      // Only what is said of the extension: dom-6 warns of the narrative.
+      return [
+        for (final level in const ['error', 'warning', 'information'])
+          ...issues(r, level).where((m) => m.contains('extension[0]')),
+      ];
+    }
+
+    test('one of the urls HL7 builds with is accepted silently', () async {
+      expect(
+        await all('http://hl7.org/fhir/build/StructureDefinition/no-binding'),
+        isEmpty,
+      );
+    });
+    test('one of HL7 tools extensions is accepted silently', () async {
+      expect(
+        await all('http://hl7.org/fhir/tools/StructureDefinition/x'),
+        isEmpty,
+      );
+    });
+    test('an example.org url is an error', () async {
+      expect(
+        await all('http://example.org/fhir/StructureDefinition/x'),
+        contains(contains('could not be found so is not allowed here')),
+      );
+    });
+  });
+
+  group(
+    'a section evaluated over its JSON (TestScript.setup.action.assert)',
+    () {
+      // tst-5 counts `response` and `responseCode` apart. Over JSON with no
+      // definition, `response` was taken for a choice and found
+      // `responseCode`, so an assert checking only a response code had two
+      // assertions (testscript-example and 3 more).
+      Map<String, dynamic> testScript(Map<String, dynamic> assertion) => {
+        'resourceType': 'TestScript',
+        'url': 'http://example.org/TestScript/t',
+        'name': 'T',
+        'status': 'draft',
+        'setup': {
+          'action': [
+            {
+              'assert': {'warningOnly': false, ...assertion},
+            },
+          ],
+        },
+      };
+
+      test('one assertion holds tst-5', () async {
+        final r = await validate(testScript({'responseCode': '200'}));
+        expect(errors(r), isNot(contains(contains('(tst-5)'))));
+      });
+      test('two assertions fail tst-5', () async {
+        final r = await validate(
+          testScript({'responseCode': '200', 'response': 'okay'}),
+        );
+        expect(errors(r), contains(contains('(tst-5)')));
+      });
+    },
+  );
+
+  group(
+    'found in review, checked against HL7 (InstanceValidator, JsonParser)',
+    () {
+      Map<String, dynamic> observation(
+        String code, {
+        List<Object>? contained,
+      }) => {
+        'resourceType': 'Observation',
+        if (contained != null) 'contained': contained,
+        'status': 'final',
+        'code': {
+          'coding': [
+            {'system': 'http://loinc.org', 'code': code},
+          ],
+        },
+        'valueString': 'x',
+        'component': [
+          {
+            'code': {
+              'coding': [
+                {'system': 'http://loinc.org', 'code': 'AAA'},
+              ],
+            },
+            'valueString': 'y',
+          },
+        ],
+      };
+
+      // obs-7 compares component.code with %resource.code. HL7 validates a
+      // contained resource with itself as %resource (forContained).
+      test('a contained Observation is its own %resource (obs-7)', () async {
+        final fine = await validate(
+          observation(
+            'AAA',
+            contained: [
+              {...observation('BBB'), 'id': 'c'},
+            ],
+          ),
+        );
+        expect(errors(fine), contains(contains('Observation: Invariant')));
+        expect(
+          errors(fine),
+          isNot(contains(contains('contained[0]: Invariant violation'))),
+        );
+        final broken = await validate(
+          observation(
+            'BBB',
+            contained: [
+              {...observation('AAA'), 'id': 'c'},
+            ],
+          ),
+        );
+        expect(errors(broken), contains(contains('contained[0]: Invariant')));
+      });
+
+      test(
+        'an extension whose value has only its _ part has a value',
+        () async {
+          final r = await validate({
+            'resourceType': 'Patient',
+            'extension': [
+              {
+                'url': dar,
+                '_valueCode': {'id': 'v'},
+              },
+            ],
+          });
+          expect(errors(r), isNot(contains(contains('must contain a value'))));
+        },
+      );
+
+      test('a choice name is case-sensitive', () async {
+        final r = await validate({
+          'resourceType': 'Observation',
+          'status': 'final',
+          'code': {'text': 'x'},
+          'valueSTRING': 'x',
+        });
+        expect(errors(r), contains(contains('valueSTRING: Element not found')));
+      });
+
+      for (final (label, patient, message) in [
+        (
+          'one value given as an array',
+          {
+            'active': [true],
+          },
+          'must be a simple value, not an Array',
+        ),
+        (
+          'a repeating element given as an object',
+          {
+            'name': {'family': 'x'},
+          },
+          'must be a JSON Array, not an Object',
+        ),
+        ('an empty array', {'name': <Object>[]}, 'Array cannot be empty'),
+        (
+          'an empty object',
+          {
+            'name': [<String, Object>{}],
+          },
+          'Object must have some content',
+        ),
+      ]) {
+        test('$label is an error', () async {
+          final r = await validate({'resourceType': 'Patient', ...patient});
+          expect(errors(r), contains(contains(message)));
+        });
+      }
+
+      // ele-1, `hasValue() or (children().count() > id.count())`: an element
+      // with nothing but an id. hasValue() was true for any complex item
+      // (fhir_path before 0.15.5).
+      test('an element with only an id fails ele-1', () async {
+        final r = await validate({
+          'resourceType': 'Patient',
+          'name': [
+            {'id': 'x'},
+          ],
+        });
+        expect(errors(r), contains(contains('(ele-1)')));
+      });
+
+      // Java's \s, where HL7 runs the string regex, includes form feed and
+      // vertical tab; Dart's also includes Unicode spaces.
+      test(
+        'a form feed is not a string character; a no-break space is',
+        () async {
+          Future<ValidationResults> named(String text) => validate({
+            'resourceType': 'Patient',
+            'name': [
+              {'text': text},
+            ],
+          });
+          expect(
+            errors(await named('a\x0Cb')),
+            contains(contains('meet regex')),
+          );
+          expect(errors(await named('a\u00A0b')), isEmpty);
+        },
+      );
+    },
+  );
+}

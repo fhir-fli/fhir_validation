@@ -56,55 +56,116 @@ void main() {
       expect(validationResults.results, isA<List<ValidationDiagnostics>>());
     });
 
-    test('an extension profile in the cache validates the extension', () async {
+    test(
+      'an extension definition in the cache validates the extension',
+      () async {
+        // The definition is found by the extension's url, as HL7's
+        // InstanceValidator.checkExtension finds it, and the content is
+        // checked against it ("is the content of the extension valid?").
+        // This test used to give the extension no url and hold it as an
+        // object rather than an array, and find the definition by the
+        // element's type profile.
+        final node = ObjectNode(path: 'Patient')
+          ..children.add(
+            PropertyNode(path: 'Patient.extension')
+              ..key = ValueNode('extension', 'extension')
+              ..value = (ArrayNode(path: 'Patient.extension')
+                ..children.add(
+                  ObjectNode(path: 'Patient.extension[0]')
+                    ..children.addAll([
+                      PropertyNode(path: 'Patient.extension[0].url')
+                        ..key = ValueNode('url', 'url')
+                        ..value = LiteralNode(
+                          'http://example.org/ext',
+                          'http://example.org/ext',
+                          path: 'Patient.extension[0].url',
+                        ),
+                      PropertyNode(path: 'Patient.extension[0].bogus')
+                        ..key = ValueNode('bogus', 'bogus')
+                        ..value = LiteralNode(
+                          'x',
+                          'x',
+                          path: 'Patient.extension[0].bogus',
+                        ),
+                    ]),
+                )),
+          );
+        final extensionDefinition = resource({
+          'resourceType': 'StructureDefinition',
+          'url': 'http://example.org/ext',
+          'snapshot': {
+            'element': [
+              {'path': 'Extension'},
+              {
+                'path': 'Extension.url',
+                'type': [
+                  {'code': 'uri'},
+                ],
+              },
+            ],
+          },
+        });
+        final cache = CanonicalResourceCache()..see(extensionDefinition);
+
+        final validationResults = await validateExtensions(
+          model: testModel,
+          node: node,
+          elements: {
+            'Patient.extension': typed('Patient.extension', 'Extension'),
+          },
+          results: ValidationResults(),
+          resourceCache: cache,
+        );
+
+        expect(
+          validationResults.results.map((r) => '${r.path}: ${r.diagnostics}'),
+          contains(
+            contains(
+              'Patient.extension[0].bogus: Element not found in '
+              'StructureDefinition',
+            ),
+          ),
+        );
+      },
+    );
+
+    test('an extension whose definition is not found is an error', () async {
+      // HL7 InstanceValidator.checkExtension with its default settings:
+      // EXTENSION_EXT_UNKNOWN_NOTHERE, "The extension {0} could not be
+      // found so is not allowed here".
       final node = ObjectNode(path: 'Patient')
         ..children.add(
           PropertyNode(path: 'Patient.extension')
             ..key = ValueNode('extension', 'extension')
-            ..value = (ObjectNode(path: 'Patient.extension')
+            ..value = (ArrayNode(path: 'Patient.extension')
               ..children.add(
-                PropertyNode(path: 'Patient.extension.bogus')
-                  ..key = ValueNode('bogus', 'bogus')
-                  ..value = LiteralNode(
-                    'x',
-                    'x',
-                    path: 'Patient.extension.bogus',
+                ObjectNode(path: 'Patient.extension[0]')
+                  ..children.add(
+                    PropertyNode(path: 'Patient.extension[0].url')
+                      ..key = ValueNode('url', 'url')
+                      ..value = LiteralNode(
+                        'http://example.org/unknown',
+                        'http://example.org/unknown',
+                        path: 'Patient.extension[0].url',
+                      ),
                   ),
               )),
         );
-      final extensionDefinition = resource({
-        'resourceType': 'StructureDefinition',
-        'url': 'http://example.org/ext',
-        'snapshot': {
-          'element': [
-            {
-              'path': 'Extension.url',
-              'type': [
-                {'code': 'uri'},
-              ],
-            },
-          ],
-        },
-      });
-      final cache = CanonicalResourceCache()..see(extensionDefinition);
-
       final validationResults = await validateExtensions(
         model: testModel,
         node: node,
         elements: {
-          'Patient.extension': typed(
-            'Patient.extension',
-            'Extension',
-            profile: ['http://example.org/ext'],
-          ),
+          'Patient.extension': typed('Patient.extension', 'Extension'),
         },
         results: ValidationResults(),
-        resourceCache: cache,
+        resourceCache: CanonicalResourceCache(),
       );
-
       expect(
         validationResults.results.map((r) => r.diagnostics),
-        contains(contains('Element not found in StructureDefinition')),
+        contains(
+          'The extension http://example.org/unknown could not be found so '
+          'is not allowed here',
+        ),
       );
     });
 
@@ -189,10 +250,12 @@ void main() {
         resourceCache: CanonicalResourceCache(),
       );
 
-      // Should have error for invalid extension node type
+      // An extension is an object; a string where one belongs is an error.
       expect(
         validationResults.results.any(
-          (r) => r.diagnostics.contains('Extension must be an ObjectNode'),
+          (r) => r.diagnostics.contains(
+            'This property must be an object, not a Primitive property',
+          ),
         ),
         isTrue,
       );
