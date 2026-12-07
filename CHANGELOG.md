@@ -1,5 +1,39 @@
 # fhir_validation
 
+## [0.13.5]
+
+A resource is now checked against the profiles it claims in `meta.profile`,
+and a profile's slices are checked, as HL7's InstanceValidator checks them
+(hapifhir/org.hl7.fhir.core 89a4df6d: the meta.profile loop, assignChildren,
+matchSlice, sliceMatches, checkCardinalities), in its words
+(Messages.properties, same commit).
+- A profile that cannot be found is a warning ("Profile reference '...' has
+  not been checked because it could not be found"); one equal to the
+  resource's own type is skipped.
+- Each value of a sliced element is matched to its slices by HL7's
+  discriminator expressions (value, pattern, exists, type, profile,
+  position; `slicing.dart`, new). A value in no slice is information when
+  the slicing is open and an error when it is closed; a value in two slices
+  is an error; a value out of order in ordered slicing is an error.
+- Each slice's min and max are checked, with HL7's messages for a required
+  slice, an extension slice and a base profile's LOINC code.
+- A value in a slice is checked against that slice's own definitions: its
+  children, fixed values, bindings and invariants.
+
+Measured on all 3,022 R4B examples against hl7.fhir.r4b.core#4.3.0, compared
+with 0.13.4 by `tool/compare_examples.py`: no message removed, none threw;
+189 messages added, all from shareable profiles the examples claim: 139
+CodeSystems and 6 ValueSets have no publisher, 39 CodeSystems have no
+description (both min 1 in shareablecodesystem and shareablevalueset), and
+csd-1 is now reported once more on 2 CodeSystems, from the profile. The 12
+examples that claim vitalsigns are in its slices. On US Core 3.1.0's 82
+examples nothing changed.
+
+Not checked yet: slices of a primitive list, a profile discriminator that
+uses resolve(), ele-1 on a primitive given only by its `_name` part, value
+set filters, an extension's context, maxLength, a complex fixed[x] or
+pattern[x], and a type's profile (SimpleQuantity).
+
 ## [0.13.4]
 
 The structure, cardinality, binding and extension checks are one walk over
