@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart' show typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
@@ -21,35 +22,59 @@ enum InstanceCheck {
   extensions,
 }
 
-/// One StructureDefinition's elements, with the children of each path.
+/// One StructureDefinition's elements, with the children of each.
 class Definitions {
   /// The definitions [elements] (keyed by path) from the StructureDefinition
-  /// at [url].
-  Definitions(this.elements, this.url, {Map<String, ElementNode>? byId})
-    : byId = byId ?? const {} {
+  /// at [url]. [ordered] is every element in the definition's order, slices
+  /// included; without it, [elements] in their order.
+  Definitions(
+    this.elements,
+    this.url, {
+    Map<String, ElementNode>? byId,
+    List<ElementNode>? ordered,
+  }) : byId = byId ?? const {} {
     for (final element in elements.values) {
       final path = element.path;
       final dot = path.lastIndexOf('.');
       if (dot < 0) continue;
       (_children[path.substring(0, dot)] ??= []).add(element);
     }
+    // ElementDefinition.id (R4B elementdefinition.html 2.30.0.3, read
+    // 2026-12-06): "For each token in the path, use the syntax
+    // pathpart:slicename/reslicename". A slice name has no `.` (eld-16), so
+    // an element's parent is its id up to the last `.`: the children of a
+    // slice are its own (`Observation.category:VSCat.coding`), apart from
+    // the unsliced element's.
+    for (final element in ordered ?? elements.values) {
+      final id = idOf(element);
+      final dot = id.lastIndexOf('.');
+      if (dot < 0) continue;
+      (_childrenById[id.substring(0, dot)] ??= []).add(element);
+    }
   }
 
   /// The definitions of [structureDefinition].
   factory Definitions.of(FhirNode structureDefinition) {
-    final snapshot =
+    List<FhirNode> elementsOf(String part) =>
         structureDefinition
-            .getChildByName('snapshot')
+            .getChildByName(part)
             ?.getChildrenByName('element') ??
         const <FhirNode>[];
+    final snapshot = elementsOf('snapshot');
+    final all = [
+      for (final e
+          in snapshot.isNotEmpty ? snapshot : elementsOf('differential'))
+        ElementNode(e),
+    ];
     return Definitions(
       extractElements(structureDefinition),
       structureDefinitionUrl(structureDefinition),
       byId: {
-        for (final e in snapshot)
-          if (e.getChildByName('id')?.primitiveValue case final String id)
-            id: ElementNode(e),
+        for (final e in all)
+          if (e.node.getChildByName('id')?.primitiveValue case final String id)
+            id: e,
       },
+      ordered: all,
     );
   }
 
@@ -63,10 +88,20 @@ class Definitions {
   final String? url;
 
   final Map<String, List<ElementNode>> _children = {};
+  final Map<String, List<ElementNode>> _childrenById = {};
 
-  /// The elements directly inside [path].
+  /// The elements directly inside [path] (no slices).
   List<ElementNode> childrenOf(String path) => _children[path] ?? const [];
+
+  /// The elements directly inside the element whose id is [id], in the
+  /// definition's order: each element, followed by its slices.
+  List<ElementNode> childrenOfId(String id) => _childrenById[id] ?? const [];
 }
+
+/// The id of [element], or its path when it has none (a definition built by
+/// hand).
+String idOf(ElementNode element) =>
+    element.node.getChildByName('id')?.primitiveValue ?? element.path;
 
 /// Walks [node], an object whose definition is [definitions] at
 /// [definitionPath], and everything inside it, making [checks]; findings are
@@ -152,14 +187,22 @@ class _Walker {
         .._types.addAll(_types)
         .._extensionDefinitions.addAll(_extensionDefinitions)
         .._valueSets.addAll(_valueSets)
+        .._sliceTests = _sliceTests
         .._extensionOf = _extensionOf
         .._isExtension = _isExtension;
 
   Future<Definitions?> definitionsOf(String code) =>
-      _types[code] ??= () async {
-        final sd = await cache.getStructureDefinition(typeCodeCanonical(code));
+      definitionsAt(typeCodeCanonical(code));
+
+  /// The definitions of the StructureDefinition at canonical [url].
+  Future<Definitions?> definitionsAt(String url) =>
+      _types[url] ??= () async {
+        final sd = await cache.getStructureDefinition(url);
         return sd == null ? null : Definitions.of(sd);
       }();
+
+  /// The test for each slice, built once per run.
+  late SliceTests _sliceTests = SliceTests(definitionsAt);
 
   Future<void> resource(
     ObjectNode node, {
@@ -188,6 +231,59 @@ class _Walker {
     }
     await object(node, definitions, type, isResource: true);
     await rootConstraints(node, definitions, type);
+    await _declaredProfiles(node, definitions);
+  }
+
+  /// The profiles [node] claims in `meta.profile`, each checked as HL7's
+  /// InstanceValidator checks them (hapifhir/org.hl7.fhir.core 89a4df6d,
+  /// read 2026-12-07): the resource is validated against every one it can
+  /// find, as well as against its type; one it cannot find is a warning,
+  /// Validation_VAL_Profile_Unknown (Messages.properties, same commit):
+  /// "Profile reference '{0}' has not been checked because it could not be
+  /// found"; an entry with no value, VALIDATION_VAL_PROFILE_NO_VALUE:
+  /// "meta.profile[{0}] has no value, so it does not claim any profile".
+  Future<void> _declaredProfiles(
+    ObjectNode node,
+    Definitions definitions,
+  ) async {
+    final meta = node.children.firstWhereOrNull(
+      (p) => p.key?.value == 'meta',
+    );
+    final metaValue = meta?.value;
+    if (metaValue is! ObjectNode) return;
+    final profile = metaValue.children.firstWhereOrNull(
+      (p) => p.key?.value == 'profile',
+    );
+    final list = profile?.value;
+    if (list is! ArrayNode) return;
+    final base = definitions.url?.split('|').first;
+    for (var i = 0; i < list.children.length; i++) {
+      final item = list.children[i];
+      final url = item is LiteralNode ? item.value : null;
+      if (url is! String) {
+        results.addResult(
+          item,
+          'meta.profile[$i] has no value, so it does not claim any profile',
+          Severity.warning,
+        );
+        continue;
+      }
+      if (url == base || url == definitions.url) continue;
+      final claimed = await definitionsAt(url);
+      if (claimed == null) {
+        results.addResult(
+          item,
+          "Profile reference '$url' has not been checked because it could "
+          'not be found',
+          Severity.warning,
+        );
+        continue;
+      }
+      final root = rootOf(claimed);
+      if (root == null) continue;
+      await object(node, claimed, idOf(root), isResource: true);
+      await rootConstraints(node, claimed, root.path);
+    }
   }
 
   /// The constraints on the first element of [definitions] (a resource's,
@@ -223,7 +319,13 @@ class _Walker {
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
       _error(node, 'Object must have some content', definitions.url);
     }
-    final children = definitions.childrenOf(definitionPath);
+    // The definitions inside this one, by id: the slices of an element come
+    // after it, and are matched to values below, after the element is.
+    final all = definitions.childrenOfId(definitionPath);
+    final children = [
+      for (final c in all)
+        if (!isSlice(c)) c,
+    ];
     final matched = <ElementNode, List<PropertyNode>>{};
     for (final property in node.children) {
       final key = property.key?.value;
@@ -262,6 +364,22 @@ class _Walker {
           if (p.key!.value == name) valueProperty = p;
           if (p.key!.value == '_$name') partner = p;
         }
+        final slices = [
+          for (final c in all)
+            if (isSlice(c) && c.path == element.path) c,
+        ];
+        final slicing = Slicing.of(element);
+        final itemDefinitions =
+            slicing != null && slices.isNotEmpty && valueProperty != null
+                ? await _assignSlices(
+                  node,
+                  definitions,
+                  element,
+                  slicing,
+                  slices,
+                  valueProperty,
+                )
+                : null;
         await _element(
           node,
           definitions,
@@ -269,6 +387,7 @@ class _Walker {
           name,
           valueProperty,
           partner,
+          itemDefinitions: itemDefinitions,
         );
       }
     }
@@ -391,8 +510,9 @@ class _Walker {
     ElementNode element,
     String name,
     PropertyNode? valueProperty,
-    PropertyNode? partner,
-  ) async {
+    PropertyNode? partner, {
+    List<ElementNode>? itemDefinitions,
+  }) async {
     final type = _typeOf(element, name, definitions);
     if (type == null) {
       if (_does(InstanceCheck.structure)) {
@@ -424,10 +544,41 @@ class _Walker {
         );
       }
       if (valueProperty != null) {
-        await _complex(owner, definitions, element, type, valueProperty);
+        await _complex(
+          owner,
+          definitions,
+          element,
+          type,
+          valueProperty,
+          itemDefinitions: itemDefinitions,
+        );
       }
     }
     final model = this.model;
+    if (itemDefinitions != null) {
+      // Values in slices: each by its own definition, the slice's.
+      final value = valueProperty?.value;
+      final items =
+          value is ArrayNode ? value.children : [if (value != null) value];
+      for (var i = 0; i < items.length && i < itemDefinitions.length; i++) {
+        final definition = itemDefinitions[i];
+        if (_does(InstanceCheck.invariants) &&
+            model != null &&
+            definition.constraints.isNotEmpty) {
+          await validateInvariants(
+            model: model,
+            url: definitions.url,
+            node: items[i],
+            element: definition,
+            results: results,
+            resourceCache: cache,
+            root: root,
+            elements: definitions.elements,
+          );
+        }
+      }
+      return;
+    }
     if (_does(InstanceCheck.invariants) &&
         model != null &&
         valueProperty != null &&
@@ -730,14 +881,21 @@ class _Walker {
   Future<void> _complex(
     ObjectNode owner,
     Definitions definitions,
-    ElementNode element,
+    ElementNode sliced,
     String type,
-    PropertyNode property,
-  ) async {
+    PropertyNode property, {
+    List<ElementNode>? itemDefinitions,
+  }) async {
     final value = property.value;
     final items =
         value is ArrayNode ? value.children : [if (value != null) value];
-    for (final item in items) {
+    for (var index = 0; index < items.length; index++) {
+      final item = items[index];
+      // The slice a value is in, or the element itself.
+      final element =
+          itemDefinitions != null && index < itemDefinitions.length
+              ? itemDefinitions[index]
+              : sliced;
       if (item is! ObjectNode) {
         if (_does(InstanceCheck.structure) ||
             (type == 'Extension' && _does(InstanceCheck.extensions))) {
@@ -760,9 +918,20 @@ class _Walker {
           definitions,
           reference.substring(reference.indexOf('#') + 1),
         );
-      } else if ((type == 'BackboneElement' || type == 'Element') &&
-          definitions.childrenOf(element.path).isNotEmpty) {
-        await object(item, definitions, element.path);
+      } else if (type != 'Extension' &&
+          !_isResourceType(type) &&
+          definitions.childrenOfId(idOf(element)).isNotEmpty) {
+        // A structure these definitions spell out: a BackboneElement or
+        // Element defined inline, or a data type a profile constrains
+        // inside (HL7's getChildMap; its type's definitions only when
+        // there are none, getActualTypeChildren).
+        await object(item, definitions, idOf(element));
+        if (type != 'BackboneElement' && type != 'Element') {
+          final typeDefinitions = await definitionsOf(type);
+          if (typeDefinitions != null) {
+            await rootConstraints(item, typeDefinitions, type);
+          }
+        }
       } else if (_isResourceType(type)) {
         await resource(item);
       } else {
@@ -1136,6 +1305,332 @@ class _Walker {
   /// SHALL appear in the instance", in each occurrence of the object it is
   /// inside. A primitive's `_name` partner makes it present without a
   /// value (R4B json.html 2.6.2.3).
+  /// The definition of each value of [property], an element [slicer]
+  /// sliced into [slices]: the slice it is in, or [slicer] when it is in
+  /// none. As HL7's InstanceValidator assigns them (assignChildren,
+  /// matchSlice and sliceMatches, hapifhir/org.hl7.fhir.core 89a4df6d, read
+  /// 2026-12-07), with its messages (Messages.properties, same commit): a
+  /// value in no slice is information when the slicing is open
+  /// (This_element_does_not_match_any_known_slice_) and an error when it is
+  /// closed (Validation_VAL_Profile_NotSlice); a value in two slices that
+  /// are not a slice and its reslice is an error
+  /// (Validation_VAL_Profile_MatchMultiple); a value out of order in
+  /// ordered slicing is an error (Validation_VAL_Profile_SliceOrder); each
+  /// slice holds as many values as it allows (checkCardinalities).
+  Future<List<ElementNode>?> _assignSlices(
+    ObjectNode owner,
+    Definitions definitions,
+    ElementNode slicer,
+    Slicing slicing,
+    List<ElementNode> slices,
+    PropertyNode property,
+  ) async {
+    final model = this.model;
+    if (model == null) return null;
+    final value = property.value;
+    final items =
+        value is ArrayNode ? value.children : [if (value != null) value];
+    final assigned = <ElementNode>[];
+    final url = definitions.url;
+    var unsupported = false;
+    for (var index = 0; index < items.length; index++) {
+      final item = items[index];
+      var definition = slicer;
+      ElementNode? inSlice;
+      var additional = false;
+      final notMatched = <String>[];
+      for (final slice in slices) {
+        bool match;
+        try {
+          final test = await _sliceTests.testFor(
+            definitions,
+            slicer,
+            slices,
+            slice,
+          );
+          match = await _inSlice(test, model, definitions, slicer, item, index);
+          if (!match && test is ExpressionSliceTest) {
+            notMatched.add(
+              "${item.path}: Does not match slice '${sliceNameOf(slice)}' "
+              '(discriminator: ${test.shown})',
+            );
+          }
+        } on SlicingException catch (e) {
+          _error(item, 'Slicing cannot be evaluated: ${e.message}', null);
+          unsupported = true;
+          continue;
+        } on Object catch (e) {
+          _error(
+            item,
+            'Slicing cannot be evaluated: Problem evaluating slicing '
+            'expression for element in profile $url path ${item.path}: $e',
+            null,
+          );
+          unsupported = true;
+          continue;
+        }
+        if (match) {
+          var update = true;
+          var ok = identical(definition, slicer);
+          if (!ok) {
+            final existing = sliceNameOf(definition);
+            final matching = sliceNameOf(slice);
+            if (existing != null && matching != null) {
+              if (matching.startsWith('$existing/')) {
+                ok = true;
+              } else if (existing.startsWith('$matching/')) {
+                update = false;
+                ok = true;
+              }
+            }
+          }
+          if (!ok) {
+            _error(
+              item,
+              'Profile $url, Element matches more than one slice - '
+              '${sliceNameOf(definition) ?? ''}, ${sliceNameOf(slice) ?? ''}',
+              null,
+            );
+          } else if (update) {
+            definition = slice;
+          }
+          inSlice = slice;
+          additional = false;
+        } else if (inSlice == null) {
+          additional = true;
+        }
+      }
+      assigned.add(definition);
+      if (unsupported || !additional || !identical(definition, slicer)) {
+        continue;
+      }
+      if (slicing.rules == 'closed') {
+        _error(
+          item,
+          'This element does not match any known slice defined in the '
+          'profile $url and slicing is CLOSED: ${notMatched.join(', ')}',
+          null,
+        );
+      } else if (!(url != null &&
+          url.startsWith('http://hl7.org/fhir/StructureDefinition/') &&
+          slicer.path == 'Observation.code.coding')) {
+        results.addResult(
+          item,
+          'This element does not match any known slice defined in the '
+          'profile $url (this may not be a problem, but you should check '
+          "that it's not intended to match a slice)",
+          Severity.information,
+        );
+      }
+    }
+    if (slicing.ordered) {
+      var last = -1;
+      for (var i = 0; i < items.length; i++) {
+        final at = slices.indexOf(assigned[i]);
+        if (at < 0) {
+          last = -1;
+          continue;
+        }
+        if (at < last) {
+          _error(
+            items[i],
+            'As specified by profile $url, Element '
+            "'${property.key?.value}' is out of order in ordered slice",
+            null,
+          );
+        }
+        last = at;
+      }
+    }
+    if (_does(InstanceCheck.cardinality) && !unsupported) {
+      await _sliceCardinality(owner, definitions, slices, assigned);
+    }
+    return assigned;
+  }
+
+  /// Whether [item], value [index] of its list, passes [test].
+  Future<bool> _inSlice(
+    SliceTest test,
+    ValidationModel<FhirNode> model,
+    Definitions definitions,
+    ElementNode slicer,
+    Node item,
+    int index,
+  ) async {
+    switch (test) {
+      case PositionSliceTest(:final from, :final to):
+        return index >= from && index < to;
+      case ExpressionSliceTest(:final expression, :final profiles):
+        if (expression != 'true' &&
+            !await evaluatesTrue(
+              model: model,
+              resourceCache: cache,
+              node: item,
+              element: slicer,
+              expression: expression,
+              root: root,
+              elements: definitions.elements,
+            )) {
+          return false;
+        }
+        for (final (path, urls) in profiles) {
+          final reached = _reach(item, path);
+          // conformsTo is false unless it is asked of exactly one value.
+          if (reached.length != 1) return false;
+          var any = false;
+          for (final url in urls) {
+            if (await _conformsTo(reached.single, url)) {
+              any = true;
+              break;
+            }
+          }
+          if (!any) return false;
+        }
+        return true;
+    }
+  }
+
+  /// The values [path] (names, or `$this`) reaches from [node].
+  List<Node> _reach(Node node, String path) {
+    var at = <Node>[node];
+    for (final step in path.split('.')) {
+      if (step == r'$this') continue;
+      if (step.contains('(')) {
+        throw SlicingException(
+          'the profile discriminator $path is not supported',
+        );
+      }
+      at = [
+        for (final n in at)
+          if (n is ObjectNode)
+            for (final p in n.children)
+              if (p.key?.value == step)
+                if (p.value case final ArrayNode a)
+                  ...a.children
+                else if (p.value case final Node v)
+                  v,
+      ];
+    }
+    return at;
+  }
+
+  /// Whether [node] conforms to the profile at [url]: walked against it, as
+  /// HL7's conformsTo validates it, it has no errors.
+  Future<bool> _conformsTo(Node node, String url) async {
+    if (node is! ObjectNode) return false;
+    final definitions = await definitionsAt(url);
+    final first = definitions == null ? null : rootOf(definitions);
+    if (definitions == null || first == null) return false;
+    final scratch = ValidationResults();
+    final walker =
+        _Walker(model, cache, root, scratch, checks)
+          .._types.addAll(_types)
+          .._sliceTests = _sliceTests;
+    final isResource = node.children.any(
+      (p) => p.key?.value == 'resourceType',
+    );
+    await walker.object(node, definitions, idOf(first), isResource: isResource);
+    await walker.rootConstraints(node, definitions, first.path);
+    return !scratch.hasErrors;
+  }
+
+  /// Each slice of [slices] holds as many values as it allows, counted
+  /// from [assigned] (its reslices included), as HL7's checkCardinalities
+  /// counts them, with its messages (Messages.properties 89a4df6d):
+  /// Validation_VAL_Profile_Minimum_SLICE, its _EXT form for an extension
+  /// slice, VALIDATION_VAL_PROFILE_MINIMUM_MAGIC for a LOINC code a base
+  /// profile requires, and Validation_VAL_Profile_Maximum.
+  Future<void> _sliceCardinality(
+    ObjectNode owner,
+    Definitions definitions,
+    List<ElementNode> slices,
+    List<ElementNode> assigned,
+  ) async {
+    final url = definitions.url;
+    for (final slice in slices) {
+      final id = idOf(slice);
+      final count =
+          assigned
+              .where((d) => identical(d, slice) || idOf(d).startsWith('$id/'))
+              .length;
+      final min = slice.min ?? 0;
+      if (count < min) {
+        final name = sliceNameOf(slice);
+        final extensionUrl = await _profiledExtensionUrl(slice);
+        final String message;
+        if (url != null &&
+            url.startsWith('http://hl7.org/fhir/StructureDefinition/') &&
+            name != null &&
+            slice.path == 'Observation.code.coding') {
+          message =
+              '$name: magic LOINC code ${_fixedLoincCode(definitions, slice)} '
+              'required, but not found (from $url). Note that other '
+              'Observation codes are allowed in addition to this required '
+              'magic code';
+        } else if (extensionUrl != null) {
+          message =
+              min == 1
+                  ? "Slice '$id' for extension '$extensionUrl': a matching "
+                      'slice is required, but not found (from $url). Note '
+                      'that other slices are allowed in addition to this '
+                      'required slice'
+                  : "Slice '$id' for extension '$extensionUrl': minimum "
+                      'required = $min, but only found $count (from $url)';
+        } else {
+          message =
+              min == 1
+                  ? "Slice '$id': a matching slice is required, but not "
+                      'found (from $url). Note that other slices are allowed '
+                      'in addition to this required slice'
+                  : "Slice '$id': minimum required = $min, but only found "
+                      '$count (from $url)';
+        }
+        _error(owner, message, null);
+      }
+      final max = slice.max;
+      final limit = max == null || max == '*' ? null : int.tryParse(max);
+      if (limit != null && count > limit) {
+        _error(
+          owner,
+          '$id: max allowed = $limit, but found $count (from $url)',
+          null,
+        );
+      }
+    }
+  }
+
+  /// The url of the extension [slice] is typed by, when it is a profiled
+  /// extension (HL7's isProfiledExtension): the extension definition's
+  /// fixed Extension.url, or the profile's own url.
+  Future<String?> _profiledExtensionUrl(ElementNode slice) async {
+    final types = slice.types;
+    if (types.isEmpty || types.first.code != 'Extension') return null;
+    final profiles = types.first.profiles;
+    if (profiles.isEmpty) return null;
+    final definitions = await definitionsAt(profiles.first);
+    final fixed =
+        definitions?.elements['Extension.url']?.node
+            .getChildByName('fixed')
+            ?.primitiveValue;
+    return fixed ?? profiles.first;
+  }
+
+  /// HL7's getFixedLOINCCode: the slice's fixed LOINC Coding's code, or a
+  /// fixed value on a `.code` inside it, or `??`.
+  String _fixedLoincCode(Definitions definitions, ElementNode slice) {
+    final fixed = slice.node.getChildByName('fixed');
+    if (fixed != null &&
+        fixed.fhirType == 'Coding' &&
+        fixed.getChildByName('system')?.primitiveValue == 'http://loinc.org') {
+      return fixed.getChildByName('code')?.primitiveValue ?? '??';
+    }
+    for (final c in definitions.childrenOfId(idOf(slice))) {
+      final value = c.node.getChildByName('fixed')?.primitiveValue;
+      if (c.path.endsWith('.code') && value != null) return value;
+    }
+    return '??';
+  }
+
   void _cardinality(
     ObjectNode node,
     Definitions definitions,

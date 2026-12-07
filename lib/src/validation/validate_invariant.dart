@@ -119,6 +119,50 @@ Future<ValidationResults> validateInvariants({
   return results;
 }
 
+/// Whether [expression] gives one boolean true when evaluated on [node], a
+/// value of [element], with `%resource` and `%rootResource` set as for
+/// constraints. Used to test a value against a slice
+/// (slicing.dart), as HL7's InstanceValidator.evaluateSlicingExpression
+/// does with fpe.evaluateToBoolean. A value the model cannot build is no
+/// match; the problem with it is reported where the walk finds it.
+Future<bool> evaluatesTrue({
+  required ValidationModel<FhirNode> model,
+  required ResourceCache resourceCache,
+  required Node node,
+  required ElementNode element,
+  required String expression,
+  ObjectNode? root,
+  Map<String, ElementNode>? elements,
+}) async {
+  final typeCodes =
+      element.path.endsWith('[x]')
+          ? [
+            if (findCode(element, node.path.replaceAll(RegExp(r'\[\d+\]$'), ''))
+                case final String code)
+              code,
+          ]
+          : typeCodesOf(element, elements);
+  final context = _contextFor(
+    model,
+    node,
+    element,
+    typeCodes,
+    _valueOf(node, element),
+    ValidationResults(),
+    elements,
+  );
+  if (context == null) return false;
+  final resources = root == null ? null : _resourcesOf(model, root, node);
+  return _evaluateConstraint(
+    model,
+    resourceCache,
+    context,
+    expression,
+    resource: resources?.resource,
+    rootResource: resources?.rootResource,
+  );
+}
+
 /// A failed constraint's message: its text, and its key as HL7 names it
 /// (`Constraint failed: <key>: '<human>'`, Messages.properties INV_FAILED).
 String _failed(ElementConstraint constraint) {

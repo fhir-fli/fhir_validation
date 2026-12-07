@@ -26,6 +26,7 @@ export 'src/utils/for_primitives.dart';
 export 'src/utils/json_to_ast.dart';
 export 'src/validation/fhir_validation_engine.dart';
 export 'src/validation/instance_walker.dart';
+export 'src/validation/slicing.dart';
 export 'src/validation/validate_binding.dart';
 export 'src/validation/validate_cardinality.dart';
 export 'src/validation/validate_extensions.dart';
