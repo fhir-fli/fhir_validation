@@ -1,0 +1,1536 @@
+import 'package:fhir_node/fhir_node.dart';
+import 'package:fhir_path/fhir_path.dart' show typeCodeCanonical;
+import 'package:fhir_validation/fhir_validation.dart';
+
+/// The checks one walk of an instance makes.
+enum InstanceCheck {
+  /// Every property is an element of its definition, and every primitive
+  /// value is one its type allows.
+  structure,
+
+  /// Each element occurs as often as its definition allows.
+  cardinality,
+
+  /// Coded values are in the value sets they are bound to.
+  bindings,
+
+  /// Each element's constraints hold.
+  invariants,
+
+  /// Each extension is one whose definition is known, used as defined.
+  extensions,
+}
+
+/// One StructureDefinition's elements, with the children of each path.
+class Definitions {
+  /// The definitions [elements] (keyed by path) from the StructureDefinition
+  /// at [url].
+  Definitions(this.elements, this.url, {Map<String, ElementNode>? byId})
+    : byId = byId ?? const {} {
+    for (final element in elements.values) {
+      final path = element.path;
+      final dot = path.lastIndexOf('.');
+      if (dot < 0) continue;
+      (_children[path.substring(0, dot)] ??= []).add(element);
+    }
+  }
+
+  /// The definitions of [structureDefinition].
+  factory Definitions.of(FhirNode structureDefinition) {
+    final snapshot =
+        structureDefinition
+            .getChildByName('snapshot')
+            ?.getChildrenByName('element') ??
+        const <FhirNode>[];
+    return Definitions(
+      extractElements(structureDefinition),
+      structureDefinitionUrl(structureDefinition),
+      byId: {
+        for (final e in snapshot)
+          if (e.getChildByName('id')?.primitiveValue case final String id)
+            id: ElementNode(e),
+      },
+    );
+  }
+
+  /// The elements, by path (the unsliced element where a path is sliced).
+  final Map<String, ElementNode> elements;
+
+  /// The elements by ElementDefinition.id, slices included.
+  final Map<String, ElementNode> byId;
+
+  /// The canonical URL (with `|version`) the definitions came from.
+  final String? url;
+
+  final Map<String, List<ElementNode>> _children = {};
+
+  /// The elements directly inside [path].
+  List<ElementNode> childrenOf(String path) => _children[path] ?? const [];
+}
+
+/// Walks [node], an object whose definition is [definitions] at
+/// [definitionPath], and everything inside it, making [checks]; findings are
+/// added to [results]. [root] is the resource being validated.
+///
+/// Each object is matched against the definitions of its own children, and
+/// each value goes on to the definitions of its own type: a structure
+/// defined inline (BackboneElement, Element) against the same definitions at
+/// its path, one defined by a contentReference at the path it names, a data
+/// type against that type's StructureDefinition, and a resource held inside
+/// another (`contained`, `Bundle.entry.resource`,
+/// `Parameters.parameter.resource`) against the StructureDefinition its
+/// `resourceType` names. HL7's InstanceValidator walks an instance the same
+/// way, element by element against the definition each sits under
+/// (validateElement, hapifhir/org.hl7.fhir.core master 89a4df6d).
+Future<void> walkInstance({
+  ValidationModel<FhirNode>? model,
+  required ResourceCache resourceCache,
+  required ObjectNode root,
+  required ObjectNode node,
+  required Definitions definitions,
+  required String definitionPath,
+  required ValidationResults results,
+  required Set<InstanceCheck> checks,
+  bool isResource = false,
+}) async {
+  final walker = _Walker(model, resourceCache, root, results, checks);
+  await walker.object(
+    node,
+    definitions,
+    definitionPath,
+    isResource: isResource,
+  );
+  if (isResource) {
+    await walker.rootConstraints(node, definitions, definitionPath);
+  }
+}
+
+/// Walks [node], a resource, against the StructureDefinition its
+/// `resourceType` names (or [structureDefinition] when given).
+Future<void> walkResource({
+  ValidationModel<FhirNode>? model,
+  required ResourceCache resourceCache,
+  required ObjectNode node,
+  required ValidationResults results,
+  required Set<InstanceCheck> checks,
+  FhirNode? structureDefinition,
+}) => _Walker(
+  model,
+  resourceCache,
+  node,
+  results,
+  checks,
+).resource(node, structureDefinition: structureDefinition);
+
+class _Walker {
+  _Walker(this.model, this.cache, this.root, this.results, this.checks);
+
+  /// The version's model; a walk making only checks that need none (the
+  /// cardinality, bindings and extensions checks) is given none.
+  final ValidationModel<FhirNode>? model;
+  final ResourceCache cache;
+  final ObjectNode root;
+  final ValidationResults results;
+  final Set<InstanceCheck> checks;
+
+  final Map<String, Future<Definitions?>> _types = {};
+  final Map<String, Future<FhirNode?>> _extensionDefinitions = {};
+
+  /// The definition each extension object was matched to, for the
+  /// extensions inside it.
+  Expando<Definitions> _extensionOf = Expando('extension definition');
+
+  /// The objects that are extensions, known or not.
+  Expando<bool> _isExtension = Expando('extension');
+
+  bool _does(InstanceCheck check) => checks.contains(check);
+
+  /// A walker over the same run making [other] checks, sharing what this
+  /// one has looked up.
+  _Walker _withChecks(Set<InstanceCheck> other) =>
+      _Walker(model, cache, root, results, other)
+        .._types.addAll(_types)
+        .._extensionDefinitions.addAll(_extensionDefinitions)
+        .._valueSets.addAll(_valueSets)
+        .._extensionOf = _extensionOf
+        .._isExtension = _isExtension;
+
+  Future<Definitions?> definitionsOf(String code) =>
+      _types[code] ??= () async {
+        final sd = await cache.getStructureDefinition(typeCodeCanonical(code));
+        return sd == null ? null : Definitions.of(sd);
+      }();
+
+  Future<void> resource(
+    ObjectNode node, {
+    FhirNode? structureDefinition,
+  }) async {
+    final type = _property(node, 'resourceType');
+    if (type is! String) {
+      if (_does(InstanceCheck.structure)) {
+        _error(node, 'ResourceType is missing', null);
+      }
+      return;
+    }
+    final definitions =
+        structureDefinition == null
+            ? await definitionsOf(type)
+            : Definitions.of(structureDefinition);
+    if (definitions == null) {
+      if (_does(InstanceCheck.structure)) {
+        _error(
+          node,
+          'No StructureDefinition found for resourceType: $type',
+          null,
+        );
+      }
+      return;
+    }
+    await object(node, definitions, type, isResource: true);
+    await rootConstraints(node, definitions, type);
+  }
+
+  /// The constraints on the first element of [definitions] (a resource's,
+  /// or a data type's own), evaluated on [node].
+  Future<void> rootConstraints(
+    ObjectNode node,
+    Definitions definitions,
+    String type,
+  ) async {
+    final model = this.model;
+    if (!_does(InstanceCheck.invariants) || model == null) return;
+    final element = definitions.elements[type];
+    if (element == null || element.constraints.isEmpty) return;
+    await validateInvariants(
+      model: model,
+      url: definitions.url,
+      node: node,
+      element: element,
+      results: results,
+      resourceCache: cache,
+      root: root,
+      elements: definitions.elements,
+    );
+  }
+
+  Future<void> object(
+    ObjectNode node,
+    Definitions definitions,
+    String definitionPath, {
+    bool isResource = false,
+  }) async {
+    // HL7's JsonParser.checkObject: "Object must have some content".
+    if (node.children.isEmpty && _does(InstanceCheck.structure)) {
+      _error(node, 'Object must have some content', definitions.url);
+    }
+    final children = definitions.childrenOf(definitionPath);
+    final matched = <ElementNode, List<PropertyNode>>{};
+    for (final property in node.children) {
+      final key = property.key?.value;
+      if (key == null) continue;
+      // A resource's own resourceType, which no element definition lists.
+      if (isResource && key == 'resourceType') continue;
+      final name = key.startsWith('_') ? key.substring(1) : key;
+      final element = _match(children, name);
+      if (element == null) {
+        if (_does(InstanceCheck.structure)) {
+          _error(
+            property,
+            'Element not found in StructureDefinition',
+            definitions.url,
+          );
+        }
+        continue;
+      }
+      (matched[element] ??= []).add(property);
+    }
+
+    if (_does(InstanceCheck.cardinality)) {
+      _cardinality(node, definitions, children, matched);
+    }
+
+    for (final MapEntry(key: element, value: properties) in matched.entries) {
+      // A choice may appear under more than one name (an error the
+      // cardinality check reports); each name is walked as its own type.
+      final names = <String>{
+        for (final p in properties) p.key!.value.replaceFirst(RegExp('^_'), ''),
+      };
+      for (final name in names) {
+        PropertyNode? valueProperty;
+        PropertyNode? partner;
+        for (final p in properties) {
+          if (p.key!.value == name) valueProperty = p;
+          if (p.key!.value == '_$name') partner = p;
+        }
+        await _element(
+          node,
+          definitions,
+          element,
+          name,
+          valueProperty,
+          partner,
+        );
+      }
+    }
+  }
+
+  /// The element of [children] that a property named [name] is: the one of
+  /// that name, or a choice of type `x[x]` whose type the name ends with.
+  ElementNode? _match(List<ElementNode> children, String name) {
+    ElementNode? choice;
+    for (final element in children) {
+      final last = element.path.substring(element.path.lastIndexOf('.') + 1);
+      if (last == name) return element;
+      if (last.endsWith('[x]')) {
+        final base = last.substring(0, last.length - 3);
+        if (name.length > base.length &&
+            name.startsWith(base) &&
+            _choiceType(element, name.substring(base.length)) != null) {
+          choice = element;
+        }
+      }
+    }
+    return choice;
+  }
+
+  /// The type of choice [element] that the property-name [suffix] names
+  /// (`String` in `valueString` is string), or null.
+  String? _choiceType(ElementNode element, String suffix) {
+    for (final type in element.types) {
+      // JSON names are case-sensitive: the suffix is the type code with
+      // its first letter upper-cased (json.html, choice elements), so
+      // `effectivedatetime` names nothing.
+      final code = type.code;
+      if (code.isNotEmpty &&
+          suffix == '${code[0].toUpperCase()}${code.substring(1)}') {
+        return code;
+      }
+    }
+    return null;
+  }
+
+  /// The type of the property [name] that is [element].
+  String? _typeOf(ElementNode element, String name, Definitions definitions) {
+    final last = element.path.substring(element.path.lastIndexOf('.') + 1);
+    if (last.endsWith('[x]')) {
+      return _choiceType(element, name.substring(last.length - 3));
+    }
+    final codes = typeCodesOf(element, definitions.elements);
+    return codes.length == 1 ? codes.first : null;
+  }
+
+  /// The JSON shape of [property], as HL7's JsonParser checks it
+  /// (hapifhir/org.hl7.fhir.core 89a4df6d, parseChildComplex and
+  /// parseChildPrimitive): an element that repeats (its base max is not 1,
+  /// Property.isJsonList) is an array, never empty (ARRAY_CANNOT_BE_EMPTY);
+  /// one that does not is never an array.
+  void _checkShape(
+    ObjectNode owner,
+    PropertyNode property,
+    ElementNode element,
+    Definitions definitions,
+    bool primitive,
+  ) {
+    final value = property.value;
+    final list = _isList(element);
+    if (value == null || list == null) return;
+    final name = property.key?.value;
+    if (list) {
+      if (value is! ArrayNode) {
+        _error(
+          property,
+          'The property $name must be a JSON Array, not ${_describe(value)} '
+          '(at ${owner.path})',
+          definitions.url,
+        );
+      } else if (value.children.isEmpty) {
+        _error(
+          property,
+          'Array cannot be empty - the property should not be present if it '
+          'has no values',
+          definitions.url,
+        );
+      }
+    } else if (value is ArrayNode) {
+      _error(
+        property,
+        primitive
+            ? 'This property must be a simple value, not an Array '
+                '($name at ${property.path})'
+            : 'This property must be an object, not an Array '
+                '($name at ${owner.path})',
+        definitions.url,
+      );
+    }
+  }
+
+  /// HL7's Property.isList: the base max, or the max when there is no base,
+  /// is not 1. Null for a definition that gives neither (one built by hand;
+  /// a published snapshot always has them).
+  bool? _isList(ElementNode element) {
+    final base =
+        element.node
+            .getChildByName('base')
+            ?.getChildByName('max')
+            ?.primitiveValue;
+    final max = base ?? element.max;
+    return max == null ? null : max != '1';
+  }
+
+  /// HL7's JsonParser.describe.
+  String _describe(Node node) => switch (node) {
+    ArrayNode() => 'an Array',
+    ObjectNode() => 'an Object',
+    LiteralNode(value: null) => 'a Null',
+    _ => 'a Primitive property',
+  };
+
+  Future<void> _element(
+    ObjectNode owner,
+    Definitions definitions,
+    ElementNode element,
+    String name,
+    PropertyNode? valueProperty,
+    PropertyNode? partner,
+  ) async {
+    final type = _typeOf(element, name, definitions);
+    if (type == null) {
+      if (_does(InstanceCheck.structure)) {
+        _error(
+          valueProperty ?? partner!,
+          'Element type is missing for ${element.path}',
+          definitions.url,
+        );
+      }
+      return;
+    }
+    if (_does(InstanceCheck.structure)) {
+      final primitive = _isPrimitive(type);
+      if (valueProperty != null) {
+        _checkShape(owner, valueProperty, element, definitions, primitive);
+      }
+      if (partner != null && primitive) {
+        _checkShape(owner, partner, element, definitions, false);
+      }
+    }
+    if (_isPrimitive(type)) {
+      await _primitive(definitions, element, type, valueProperty, partner);
+    } else {
+      if (partner != null && _does(InstanceCheck.structure)) {
+        _error(
+          partner,
+          'Element not found in StructureDefinition',
+          definitions.url,
+        );
+      }
+      if (valueProperty != null) {
+        await _complex(owner, definitions, element, type, valueProperty);
+      }
+    }
+    final model = this.model;
+    if (_does(InstanceCheck.invariants) &&
+        model != null &&
+        valueProperty != null &&
+        element.constraints.isNotEmpty) {
+      await validateInvariants(
+        model: model,
+        url: definitions.url,
+        node: valueProperty,
+        element: element,
+        results: results,
+        resourceCache: cache,
+        root: root,
+        elements: definitions.elements,
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Primitives
+  // ---------------------------------------------------------------------
+
+  /// A primitive element: its value (one, or an array) and its `_name`
+  /// partner, which holds the value's id and extensions. R4B json.html
+  /// 2.6.2.3 (read 2026-12-06): "In the case where the primitive element
+  /// may repeat, it is represented in two arrays. JSON null values are used
+  /// to fill out both arrays so that the id and/or extension are aligned
+  /// with the matching value in the first array"; "when one of the
+  /// repeating elements has no value, it is represented in the first array
+  /// using a null."
+  Future<void> _primitive(
+    Definitions definitions,
+    ElementNode element,
+    String type,
+    PropertyNode? valueProperty,
+    PropertyNode? partner,
+  ) async {
+    final structure = _does(InstanceCheck.structure);
+    final partners = <Node?>[];
+    final partnerValue = partner?.value;
+    if (partnerValue is ObjectNode) {
+      partners.add(partnerValue);
+    } else if (partnerValue is ArrayNode) {
+      partners.addAll(partnerValue.children);
+    } else if (partnerValue != null && structure) {
+      _error(
+        partner!,
+        'This property must be an object, not ${_describe(partnerValue)} '
+        '(${partner.key?.value} at ${partner.path})',
+        definitions.url,
+      );
+    }
+    bool hasPartner(int index) =>
+        index < partners.length &&
+        partners[index] is ObjectNode &&
+        (partners[index]! as ObjectNode).children.isNotEmpty;
+
+    final value = valueProperty?.value;
+    final items = <(int, Node)>[];
+    if (value is ArrayNode) {
+      for (var i = 0; i < value.children.length; i++) {
+        items.add((i, value.children[i]));
+      }
+    } else if (value != null) {
+      items.add((0, value));
+    }
+    for (final (index, item) in items) {
+      if (item is LiteralNode && item.value == null) {
+        // A null holds a place for an item that has only its id or
+        // extensions; anywhere else it is not a value.
+        if (structure && !(value is ArrayNode && hasPartner(index))) {
+          _error(
+            item,
+            'Invalid value for primitive type: $type',
+            definitions.url,
+          );
+        }
+        continue;
+      }
+      if (item is! LiteralNode) {
+        // An array where one value belongs was reported by _checkShape.
+        if (structure && !(item is ArrayNode && value is! ArrayNode)) {
+          _error(
+            item,
+            'This property must be a simple value, not ${_describe(item)} '
+            '(${valueProperty?.key?.value} at ${item.path})',
+            definitions.url,
+          );
+        }
+        continue;
+      }
+      await _checkLiteral(definitions, element, type, item);
+    }
+
+    // The id and extensions of each value, checked as the primitive type's
+    // own definition gives them.
+    final typeDefinitions =
+        partners.any((p) => p is ObjectNode) ? await definitionsOf(type) : null;
+    for (final p in partners) {
+      if (p is ObjectNode && typeDefinitions != null) {
+        await object(p, typeDefinitions, type);
+      }
+    }
+  }
+
+  Future<void> _checkLiteral(
+    Definitions definitions,
+    ElementNode element,
+    String type,
+    LiteralNode node,
+  ) async {
+    final Object? value = node.value;
+    final primitive = _primitiveName(type);
+    if (_does(InstanceCheck.structure)) {
+      if (model?.isValidPrimitive(primitive, value) == false) {
+        results.addResult(
+          node,
+          'Invalid value for primitive type: $type',
+          Severity.error,
+        );
+      }
+      await _checkRegex(element, type, primitive, value, node);
+      _checkFixedAndPattern(definitions.url, element, value, node);
+      _checkRange(definitions.url, primitive, element, value, node);
+    }
+    if (_does(InstanceCheck.bindings)) {
+      await _bindPrimitive(definitions, element, primitive, value, node);
+    }
+  }
+
+  /// The regular expression a value of [type] must match: on the element's
+  /// own type (Resource.id), or on the `value` of the type's definition
+  /// (StructureDefinition-date.json, `date.value`). HL7's InstanceValidator
+  /// checks it (Type_Specific_Checks_DT_Primitive_Regex, "Element value
+  /// '{0}' does not meet regex '{1}'").
+  Future<void> _checkRegex(
+    ElementNode element,
+    String type,
+    String primitive,
+    Object? value,
+    LiteralNode node,
+  ) async {
+    if (value is! String) return;
+    // HL7's InstanceValidator.checkPrimitive skips the type's regex for
+    // base64Binary and markdown (ID_EXEMPT_LIST; id is checked by its own
+    // rule here). The base64Binary regex, `(\s*([0-9a-zA-Z\+\=]){4}\s*)+`,
+    // recursed once per four characters in Dart and overflowed the stack on
+    // a 4.6 MB value (R4B example library-fhir-model-definition).
+    if (primitive == 'base64Binary') {
+      _checkBase64(value, node);
+      return;
+    }
+    if (primitive == 'markdown') return;
+    var regex = _regexOf(element, type);
+    if (regex == null && !type.contains('/')) {
+      final definitions = await definitionsOf(type);
+      final valueElement = definitions?.elements['$type.value'];
+      if (valueElement != null) {
+        regex = _regexOf(valueElement, null);
+      }
+    }
+    // The published date types: their own message, and their own regex
+    // when the type's definition is not in the cache.
+    final dateRegex = _dateRegexes[primitive];
+    if (dateRegex != null) {
+      if (!_fullMatch(regex ?? dateRegex, value)) {
+        results.addResult(
+          node,
+          'Value "$value" is not a valid $primitive format.',
+          Severity.error,
+        );
+      }
+      return;
+    }
+    if (regex != null && !_fullMatch(regex, value)) {
+      results.addResult(
+        node,
+        "Element value '$value' does not meet regex '$regex'",
+        Severity.error,
+      );
+    }
+  }
+
+  /// HL7's checks on base64Binary (InstanceValidator.checkPrimitive with
+  /// Base64Util, hapifhir/org.hl7.fhir.core master): the letters, digits,
+  /// `+`, `/` and `=` must come in fours, whitespace aside
+  /// (Type_Specific_Checks_DT_Base64_Valid, an error), and whitespace is a
+  /// warning before R5 (TYPE_SPECIFIC_CHECKS_DT_BASE64_NO_WS_WARNING).
+  void _checkBase64(String value, LiteralNode node) {
+    var count = 0;
+    var whitespace = false;
+    for (final rune in value.runes) {
+      if (_isHl7Whitespace(rune)) {
+        whitespace = true;
+      } else if (_isLetterOrDigit(rune) ||
+          rune == 0x2F ||
+          rune == 0x3D ||
+          rune == 0x2B) {
+        count++;
+      }
+    }
+    if (count > 0 && count % 4 != 0) {
+      final shown = value.length < 100 ? value : '(snip)';
+      results.addResult(
+        node,
+        "The value '$shown' is not a valid Base64 value",
+        Severity.error,
+      );
+    } else if (whitespace) {
+      results.addResult(
+        node,
+        'Base64 encoded values SHOULD not contain any whitespace (per RFC '
+        '4648). Note that non-validating readers are encouraged to accept '
+        'whitespace anyway',
+        Severity.warning,
+      );
+    }
+  }
+
+  /// The `regex` extension on [element]'s type [type] (any type when null).
+  String? _regexOf(ElementNode element, String? type) {
+    for (final t in element.types) {
+      if (type != null && t.code != type) continue;
+      for (final extension in t.node.getChildrenByName('extension')) {
+        if (extension.getChildByName('url')?.primitiveValue == _regexUrl) {
+          return extension.getChildByName('value')?.primitiveValue;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// ElementDefinition.fixed[x] (StructureDefinition-ElementDefinition.json,
+  /// hl7.fhir.r4b.core#4.3.0): "Specifies a value that SHALL be exactly the
+  /// value for this element in the instance". pattern[x], same file: "When
+  /// pattern[x] is used to constrain a primitive, it means that the value
+  /// provided in the pattern[x] must match the instance value exactly."
+  /// The pattern was matched as a regular expression.
+  void _checkFixedAndPattern(
+    String? url,
+    ElementNode element,
+    Object? value,
+    LiteralNode node,
+  ) {
+    for (final (name, label) in const [
+      ('fixed', 'fixed value'),
+      ('pattern', 'required pattern'),
+    ]) {
+      final required = element.node.getChildByName(name);
+      if (required == null || !required.isPrimitive) continue;
+      final expected = required.primitiveValue;
+      if (expected != null && '$value' != expected) {
+        results.addResult(
+          node,
+          withUrlIfExists(
+            'Value "$value" does not match the $label: $expected',
+            url,
+          ),
+          Severity.error,
+        );
+      }
+    }
+  }
+
+  void _checkRange(
+    String? url,
+    String primitive,
+    ElementNode element,
+    Object? value,
+    LiteralNode node,
+  ) {
+    if (!isComparablePrimitive(primitive) || value == null) return;
+    final min = element.minValue;
+    if (min != null && _compareValues(value, min) < 0) {
+      results.addResult(
+        node,
+        withUrlIfExists(
+          'Value "$value" is less than the minimum allowed value: $min',
+          url,
+        ),
+        Severity.error,
+      );
+    }
+    final max = element.maxValue;
+    if (max != null && _compareValues(value, max) > 0) {
+      results.addResult(
+        node,
+        withUrlIfExists(
+          'Value "$value" is greater than the maximum allowed value: $max',
+          url,
+        ),
+        Severity.error,
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Complex values
+  // ---------------------------------------------------------------------
+
+  Future<void> _complex(
+    ObjectNode owner,
+    Definitions definitions,
+    ElementNode element,
+    String type,
+    PropertyNode property,
+  ) async {
+    final value = property.value;
+    final items =
+        value is ArrayNode ? value.children : [if (value != null) value];
+    for (final item in items) {
+      if (item is! ObjectNode) {
+        if (_does(InstanceCheck.structure) ||
+            (type == 'Extension' && _does(InstanceCheck.extensions))) {
+          // HL7's JsonParser (This_property_must_be_an_object_not_, with
+          // its describe() of the JSON found).
+          _error(
+            item,
+            'This property must be an object, not ${_describe(item)} '
+            '(${property.key?.value} at ${owner.path})',
+            definitions.url,
+          );
+        }
+        continue;
+      }
+      final reference = element.contentReference;
+      if (reference != null) {
+        // R4B: "#Questionnaire.item"; a canonical URL before the # in R5.
+        await object(
+          item,
+          definitions,
+          reference.substring(reference.indexOf('#') + 1),
+        );
+      } else if ((type == 'BackboneElement' || type == 'Element') &&
+          definitions.childrenOf(element.path).isNotEmpty) {
+        await object(item, definitions, element.path);
+      } else if (_isResourceType(type)) {
+        await resource(item);
+      } else {
+        // An extension is checked against the definition its url names,
+        // HL7's checkExtension: "is the content of the extension valid?"
+        // (validateElement against the extension's own definition).
+        final own =
+            type == 'Extension' && _does(InstanceCheck.extensions)
+                ? await _extension(
+                  owner,
+                  item,
+                  isModifier: property.key?.value == 'modifierExtension',
+                )
+                : null;
+        final typeDefinitions = own ?? await definitionsOf(type);
+        if (typeDefinitions == null) {
+          if (_does(InstanceCheck.structure)) {
+            _error(
+              property,
+              'No StructureDefinition or Profile found for Element type $type',
+              definitions.url,
+            );
+          }
+          continue;
+        }
+        if (own != null && !_does(InstanceCheck.structure)) {
+          final walker = _withChecks({
+            ...checks,
+            InstanceCheck.structure,
+            InstanceCheck.cardinality,
+          });
+          await walker.object(item, own, type);
+          await walker.rootConstraints(item, own, type);
+          continue;
+        }
+        await object(item, typeDefinitions, type);
+        await rootConstraints(item, typeDefinitions, type);
+      }
+      if (_does(InstanceCheck.bindings)) {
+        await _bindCoded(definitions, element, type, item);
+      }
+    }
+  }
+
+  bool _isResourceType(String type) =>
+      type == 'Resource' ||
+      type == 'DomainResource' ||
+      (model?.resourceTypeNames.contains(type) ?? false);
+
+  // ---------------------------------------------------------------------
+  // Extensions
+  // ---------------------------------------------------------------------
+
+  /// [node], an extension inside [owner], checked against the definition its
+  /// url names, as HL7's InstanceValidator.checkExtension does (master
+  /// 89a4df6d): an unknown url is an error unless the validator allows it
+  /// (EXTENSION_EXT_UNKNOWN_NOTHERE), a modifier must be used as one and
+  /// only as one (EXTENSION_EXT_MODIFIER_Y/N), and the value must be of a
+  /// type the definition allows (EXTENSION_EXT_TYPE), and present when it
+  /// is a simple extension (EXTENSION_EXT_SIMPLE_ABSENT). Inside a complex
+  /// extension a relative url names one of its slices. Whether the
+  /// extension may be used at this place in the resource (its context) is
+  /// not checked.
+  Future<Definitions?> _extension(
+    ObjectNode owner,
+    ObjectNode node, {
+    required bool isModifier,
+  }) async {
+    final url = _property(node, 'url');
+    // Extension.url min 1: the cardinality check says so.
+    if (url is! String) return null;
+    _isExtension[node] = true;
+    final parent = _extensionOf[owner];
+    // A relative url inside a complex extension names one of its slices.
+    // HL7 checks it only against a definition it holds; under an extension
+    // it does not know, nothing is said.
+    if (!_isAbsolute(url) && (_isExtension[owner] ?? false)) {
+      if (parent == null) return null;
+      final slice = parent.byId['Extension.extension:$url'];
+      if (slice == null) {
+        _error(
+          node,
+          "Sub-extension url '$url' is not defined by the Extension "
+          '${parent.url}',
+          parent.url,
+        );
+        return null;
+      }
+      _checkExtensionValue(
+        node,
+        url,
+        parent.byId['Extension.extension:$url.value[x]'],
+        parent.url,
+      );
+      return null;
+    }
+    final bare = url.contains('|') ? url.substring(0, url.indexOf('|')) : url;
+    final definition =
+        _isAbsolute(bare)
+            ? await (_extensionDefinitions[bare] ??= cache
+                .getStructureDefinition(bare))
+            : null;
+    if (definition == null) {
+      // HL7 says nothing of the urls its own build uses
+      // (BuildExtensions.allConsts) or of one it lets through.
+      if (_buildExtensions.contains(bare) || _allowUnknownExtension(url)) {
+        return null;
+      } else {
+        results.addResult(
+          node,
+          'The extension $url could not be found so is not allowed here',
+          Severity.error,
+        );
+      }
+      return null;
+    }
+    final definitions = Definitions.of(definition);
+    _extensionOf[node] = definitions;
+    final first = definitions.elements['Extension'];
+    final definedAsModifier =
+        first?.node.getChildByName('isModifier')?.primitiveValue == 'true';
+    if (isModifier && !definedAsModifier) {
+      _error(
+        node,
+        "The Extension '$url' must not be used as a modifierExtension "
+        "(it's a regular extension)",
+        definitions.url,
+      );
+    } else if (!isModifier && definedAsModifier) {
+      _error(
+        node,
+        "The Extension '$url' must not be used as an extension (it's a "
+        'modifierExtension)',
+        definitions.url,
+      );
+    }
+    _checkExtensionValue(
+      node,
+      url,
+      definitions.elements['Extension.value[x]'],
+      definitions.url,
+    );
+    return definitions;
+  }
+
+  /// The value of extension [node] against [valueElement], its definition's
+  /// `Extension.value[x]`.
+  void _checkExtensionValue(
+    ObjectNode node,
+    String url,
+    ElementNode? valueElement,
+    String? definitionUrl,
+  ) {
+    final allowed = <String>{
+      if (valueElement != null && valueElement.max != '0')
+        for (final t in valueElement.types) t.code,
+    };
+    String? actual;
+    for (final p in node.children) {
+      // `_valueString` alone is the value too, with only its id or
+      // extensions (R4B json.html 2.6.2.3).
+      final key = p.key?.value.replaceFirst(RegExp('^_'), '');
+      if (key != null && key.startsWith('value') && key.length > 5) {
+        final suffix = key.substring(5);
+        final lower = suffix[0].toLowerCase() + suffix.substring(1);
+        actual = isPrimitiveType(lower) ? lower : suffix;
+        break;
+      }
+    }
+    if (actual != null) {
+      if (!allowed.contains(actual)) {
+        _error(
+          node,
+          "The Extension '$url' definition allows for the types "
+          '${allowed.toList()} but found type $actual',
+          definitionUrl,
+        );
+      }
+    } else if (!node.children.any((p) => p.key?.value == 'extension') &&
+        allowed.isNotEmpty) {
+      _error(
+        node,
+        "The Extension '$url' definition is for a simple extension, so it "
+        'must contain a value',
+        definitionUrl,
+      );
+    }
+  }
+
+  /// Whether an extension whose definition is not in the cache is let
+  /// through, as HL7's InstanceValidator.allowUnknownExtension decides with
+  /// its default settings (allowExamples false, no extension domains,
+  /// anyExtensionsAllowed false; hapifhir/org.hl7.fhir.core 89a4df6d):
+  /// nema.org, HL7's tools extensions, and structuredefinition-expression.
+  /// Anything else is "could not be found so is not allowed here", an
+  /// error, example.org included. HL7's validator also loads
+  /// hl7.fhir.uv.extensions.r4 for R4B (ValidationEngine.loadExt), so an
+  /// HL7 extension is unknown only when the cache lacks that package.
+  bool _allowUnknownExtension(String url) =>
+      url.contains('nema.org') ||
+      url.startsWith('http://hl7.org/fhir/tools/StructureDefinition/') ||
+      url ==
+          'http://hl7.org/fhir/StructureDefinition/structuredefinition-expression';
+
+  bool _isAbsolute(String url) => Uri.tryParse(url)?.hasScheme ?? false;
+
+  // ---------------------------------------------------------------------
+  // Bindings
+  // ---------------------------------------------------------------------
+
+  /// A primitive bound to a value set: HL7 checks one of type code, string,
+  /// uri, url or canonical (InstanceValidator.checkPrimitiveBinding).
+  Future<void> _bindPrimitive(
+    Definitions definitions,
+    ElementNode element,
+    String primitive,
+    Object? value,
+    LiteralNode node,
+  ) async {
+    if (value is! String ||
+        !const {
+          'code',
+          'string',
+          'uri',
+          'url',
+          'canonical',
+        }.contains(primitive)) {
+      return;
+    }
+    final binding = await _binding(element, node);
+    if (binding == null) return;
+    final (contents, url, strength) = binding;
+    _report(node, contents, contents.check(null, value), value, url, strength);
+  }
+
+  /// A Coding or CodeableConcept bound to a value set: a Coding's code, or
+  /// any one of a CodeableConcept's codings. HL7's
+  /// validateBindingCodeableConcept: no coding at all is an error for a
+  /// required binding ("No code provided, and a code is required from the
+  /// value set {0}") and a warning for an extensible one.
+  Future<void> _bindCoded(
+    Definitions definitions,
+    ElementNode element,
+    String type,
+    ObjectNode node,
+  ) async {
+    if (type != 'Coding' && type != 'CodeableConcept') return;
+    final codings = <ObjectNode>[
+      if (type == 'Coding') node,
+      if (type == 'CodeableConcept')
+        if (node.getPropertyNode('coding') case final ArrayNode list)
+          ...list.children.whereType<ObjectNode>()
+        else if (node.getPropertyNode('coding') case final ObjectNode one)
+          one,
+    ];
+    final coded = [
+      for (final c in codings)
+        if (_property(c, 'code') case final String code)
+          (c, _property(c, 'system') as String?, code),
+    ];
+    if (coded.isEmpty) {
+      if (type != 'CodeableConcept') return;
+      final binding = await _binding(element, node);
+      if (binding == null) return;
+      final (_, url, strength) = binding;
+      if (strength == 'required') {
+        results.addResult(
+          node,
+          'No code provided, and a code is required from the value set $url',
+          Severity.error,
+        );
+      } else if (strength == 'extensible') {
+        results.addResult(
+          node,
+          'No code provided, and a code should be provided from the value '
+          'set $url',
+          Severity.warning,
+        );
+      }
+      return;
+    }
+    final binding = await _binding(element, node);
+    if (binding == null) return;
+    final (contents, url, strength) = binding;
+    final outcomes = [
+      for (final (_, system, code) in coded) contents.check(system, code),
+    ];
+    if (outcomes.contains(BindingOutcome.inValueSet)) return;
+    // Report against the first coding that decided the outcome.
+    final unsupported = outcomes.indexOf(BindingOutcome.systemUnknown);
+    final index = unsupported >= 0 ? unsupported : 0;
+    final (codingNode, system, code) = coded[index];
+    _report(
+      codingNode,
+      contents,
+      outcomes[index],
+      code,
+      url,
+      strength,
+      system: system,
+    );
+  }
+
+  final Map<String, Future<ValueSetContents?>> _valueSets = {};
+
+  /// The value set [element] is bound to and how strongly, or null when
+  /// there is nothing to check (no binding, an example binding, or a value
+  /// set that is not found, which is reported here).
+  Future<(ValueSetContents, String, String)?> _binding(
+    ElementNode element,
+    Node node,
+  ) async {
+    final binding = element.binding;
+    final url = binding?.valueSet;
+    final strength = binding?.strength;
+    if (url == null || strength == null || strength == 'example') return null;
+    final bound = await resolveBoundValueSet(url, cache);
+    if (bound.codes == null) {
+      results.addResult(node, bound.problem!, bound.severity!);
+      return null;
+    }
+    final contents = await (_valueSets[url] ??= valueSetContents(url, cache));
+    if (contents == null) return null;
+    return (contents, url, strength);
+  }
+
+  void _report(
+    Node node,
+    ValueSetContents contents,
+    BindingOutcome outcome,
+    String code,
+    String url,
+    String strength, {
+    String? system,
+  }) {
+    switch (outcome) {
+      case BindingOutcome.inValueSet:
+        return;
+      case BindingOutcome.systemUnknown:
+        // HL7 (checkPrimitiveBindingValue): CODESYSTEM_UNSUPPORTED is a
+        // warning unless unknownCodeSystemsCauseErrors, default false;
+        // UNKNOWN_CODESYSTEM, "A definition for CodeSystem '{0}' could not
+        // be found, so the code cannot be validated".
+        final unknown = system ?? contents.unknownSystems.first;
+        results.addResult(
+          node,
+          "A definition for CodeSystem '$unknown' could not be found, so the "
+          'code cannot be validated',
+          Severity.warning,
+        );
+      case BindingOutcome.notInValueSet:
+        final severity = switch (strength) {
+          'required' => Severity.error,
+          'extensible' => Severity.warning,
+          _ => Severity.information,
+        };
+        results.addResult(
+          node,
+          'Code "$code" is not valid according to ValueSet $url',
+          severity,
+        );
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Cardinality
+  // ---------------------------------------------------------------------
+
+  /// ElementDefinition.min (StructureDefinition-ElementDefinition.json,
+  /// hl7.fhir.r4b.core#4.3.0): "The minimum number of times this element
+  /// SHALL appear in the instance", in each occurrence of the object it is
+  /// inside. A primitive's `_name` partner makes it present without a
+  /// value (R4B json.html 2.6.2.3).
+  void _cardinality(
+    ObjectNode node,
+    Definitions definitions,
+    List<ElementNode> children,
+    Map<ElementNode, List<PropertyNode>> matched,
+  ) {
+    for (final element in children) {
+      final name = element.path.substring(element.path.lastIndexOf('.') + 1);
+      final instancePath = '${node.path}.$name';
+      final properties = matched[element] ?? const <PropertyNode>[];
+      final values = properties.where((p) => !p.key!.value.startsWith('_'));
+      final partners = properties.where((p) => p.key!.value.startsWith('_'));
+      var count = 0;
+      var populated = false;
+      for (final p in values) {
+        final value = p.value;
+        count += value is ArrayNode ? value.children.length : 1;
+        if (_isPopulated(p)) populated = true;
+      }
+      for (final p in partners) {
+        final partnerValue = p.value;
+        final partnerCount =
+            partnerValue is ArrayNode ? partnerValue.children.length : 1;
+        // A value with only its id or extensions still counts.
+        if (!values.any((v) => '_${v.key!.value}' == p.key!.value)) {
+          count += partnerCount;
+        }
+        if (_isPopulated(p)) populated = true;
+      }
+      final min = element.min ?? 0;
+      if (count == 0) {
+        if (min > 0) {
+          results.addMissingResult(
+            instancePath,
+            withUrlIfExists(
+              '$instancePath: minimum required = $min, but only found 0',
+              definitions.url,
+            ),
+            Severity.error,
+          );
+        }
+        continue;
+      }
+      final max =
+          element.max == null || element.max == '*'
+              ? null
+              : int.tryParse(element.max!);
+      if (max != null && count > max) {
+        results.addResult(
+          properties.first,
+          withUrlIfExists(
+            'Too many elements for: $instancePath. maximum allowed is $max.',
+            definitions.url,
+          ),
+          Severity.error,
+        );
+      }
+      if (min > 0 && !populated) {
+        results.addResult(
+          node,
+          withUrlIfExists(
+            'Required element is not populated: $instancePath',
+            definitions.url,
+          ),
+          Severity.error,
+        );
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------
+
+  void _error(Node node, String message, String? url) =>
+      results.addResult(node, withUrlIfExists(message, url), Severity.error);
+
+  /// The JSON value of property [name] of [node], when it is a literal.
+  Object? _property(ObjectNode node, String name) {
+    final value = node.getPropertyNode(name);
+    return value is LiteralNode ? value.value as Object? : null;
+  }
+}
+
+/// How a code stands against a value set.
+enum BindingOutcome {
+  /// In the value set.
+  inValueSet,
+
+  /// Not in it.
+  notInValueSet,
+
+  /// From a code system the cache does not hold in full, so not checked.
+  systemUnknown,
+}
+
+/// The codes of a value set, by code system, as far as the cache can tell.
+class ValueSetContents {
+  ValueSetContents._(this.codes, this.unknownSystems);
+
+  /// The codes of each code system the value set includes, enumerated.
+  final Map<String?, Set<String>> codes;
+
+  /// The code systems the value set includes whole (or by filter) that the
+  /// cache does not hold in full, so whose codes cannot be listed.
+  final Set<String> unknownSystems;
+
+  /// How [code] (from [system], when known) stands against the value set.
+  BindingOutcome check(String? system, String code) {
+    if (system != null) {
+      if (codes[system]?.contains(code) ?? false) {
+        return BindingOutcome.inValueSet;
+      }
+      // Codes from an expansion carry their system; the compose's do too.
+      if (unknownSystems.contains(system)) {
+        return BindingOutcome.systemUnknown;
+      }
+      return BindingOutcome.notInValueSet;
+    }
+    if (codes.values.any((s) => s.contains(code))) {
+      return BindingOutcome.inValueSet;
+    }
+    if (unknownSystems.isNotEmpty) return BindingOutcome.systemUnknown;
+    return BindingOutcome.notInValueSet;
+  }
+}
+
+/// The contents of the value set at [url] (null when it is not in
+/// [cache]). ValueSet.compose.include (StructureDefinition-ValueSet.json,
+/// hl7.fhir.r4b.core#4.3.0): an include with concepts is those codes of its
+/// system; with only a system, all of that system's codes; with a filter,
+/// the codes of the system the filter selects (not evaluated here: all the
+/// system's codes are taken); with value sets, their codes. A system the
+/// cache does not hold, or holds with CodeSystem.content other than
+/// `complete`, cannot be listed.
+Future<ValueSetContents?> valueSetContents(
+  String url,
+  ResourceCache cache, [
+  Set<String>? seen,
+]) async {
+  final visited = seen ?? <String>{};
+  if (!visited.add(url)) return ValueSetContents._({}, {});
+  final resource = await cache.getCanonicalResource(url);
+  if (resource == null) return null;
+  final codes = <String?, Set<String>>{};
+  final unknown = <String>{};
+  void addAll(ValueSetContents other) {
+    for (final MapEntry(:key, :value) in other.codes.entries) {
+      (codes[key] ??= {}).addAll(value);
+    }
+    unknown.addAll(other.unknownSystems);
+  }
+
+  if (resource.fhirType == 'CodeSystem') {
+    final system = resource.getChildByName('url')?.primitiveValue ?? url;
+    codes[system] = _codeSystemCodes(resource);
+    return ValueSetContents._(codes, unknown);
+  }
+
+  for (final include
+      in resource.getChildByName('compose')?.getChildrenByName('include') ??
+          const <FhirNode>[]) {
+    for (final vs in include.getChildrenByName('valueSet')) {
+      final vsUrl = vs.primitiveValue;
+      if (vsUrl == null) continue;
+      final included = await valueSetContents(vsUrl, cache, visited);
+      if (included != null) addAll(included);
+    }
+    final system = include.getChildByName('system')?.primitiveValue;
+    final concepts = include.getChildrenByName('concept');
+    if (concepts.isNotEmpty) {
+      final set = codes[system] ??= {};
+      for (final concept in concepts) {
+        if (concept.getChildByName('code')?.primitiveValue
+            case final String c) {
+          set.add(c);
+        }
+      }
+    } else if (system != null) {
+      final codeSystem = await cache.getCanonicalResource(system);
+      final content = codeSystem?.getChildByName('content')?.primitiveValue;
+      if (codeSystem == null ||
+          codeSystem.fhirType != 'CodeSystem' ||
+          (content != null && content != 'complete')) {
+        unknown.add(system);
+      } else {
+        (codes[system] ??= {}).addAll(_codeSystemCodes(codeSystem));
+      }
+    }
+  }
+  for (final contains
+      in resource.getChildByName('expansion')?.getChildrenByName('contains') ??
+          const <FhirNode>[]) {
+    _expansionCodes(contains, codes);
+  }
+  return ValueSetContents._(codes, unknown);
+}
+
+void _expansionCodes(FhirNode contains, Map<String?, Set<String>> codes) {
+  final code = contains.getChildByName('code')?.primitiveValue;
+  if (code != null) {
+    (codes[contains.getChildByName('system')?.primitiveValue] ??= {}).add(code);
+  }
+  for (final inner in contains.getChildrenByName('contains')) {
+    _expansionCodes(inner, codes);
+  }
+}
+
+Set<String> _codeSystemCodes(FhirNode codeSystem) {
+  final codes = <String>{};
+  void add(FhirNode concept) {
+    if (concept.getChildByName('code')?.primitiveValue case final String c) {
+      codes.add(c);
+    }
+    concept.getChildrenByName('concept').forEach(add);
+  }
+
+  codeSystem.getChildrenByName('concept').forEach(add);
+  return codes;
+}
+
+/// Whether [node] holds something: a literal with a value, an object with
+/// children, an array with items. R4B json.html, read 2026-10-04: "objects
+/// are never empty".
+bool _isPopulated(Node node) {
+  if (node is LiteralNode) return node.value != null;
+  if (node is ObjectNode) return node.children.isNotEmpty;
+  if (node is ArrayNode) return node.children.any(_isPopulated);
+  if (node is PropertyNode) {
+    final value = node.value;
+    return value != null && _isPopulated(value);
+  }
+  return true;
+}
+
+const _regexUrl = 'http://hl7.org/fhir/StructureDefinition/regex';
+
+/// The FHIRPath system types the definitions use for the value of a
+/// primitive and for ids and urls (`http://hl7.org/fhirpath/System.String`).
+const _systemTypePrefix = 'http://hl7.org/fhirpath/System.';
+
+bool _isPrimitive(String type) =>
+    type.startsWith(_systemTypePrefix) ||
+    (type.isNotEmpty &&
+        type[0] == type[0].toLowerCase() &&
+        type[0] != type[0].toUpperCase());
+
+/// The FHIR primitive a type stands for: itself, or for a FHIRPath system
+/// type the FHIR primitive of the same name.
+String _primitiveName(String type) {
+  if (!type.startsWith(_systemTypePrefix)) return type;
+  final name = type.substring(_systemTypePrefix.length);
+  return name[0].toLowerCase() + name.substring(1);
+}
+
+bool _fullMatch(String regex, String value) =>
+    RegExp('^(?:${_asciiWhitespace(regex)})\$').hasMatch(value);
+
+/// [regex] with `\s` and `\S` meaning what they mean where HL7's
+/// validator runs the regex, Java's java.util.regex.Pattern with no flags:
+/// `\s` is "A whitespace character: [ \t\n\x0B\f\r]" (Pattern javadoc),
+/// ASCII only. Dart's `\s` also takes Unicode spaces, so a no-break space
+/// failed the string regex `[ \r\n\t\S]+` (R4B CodeSystem examples,
+/// contract-status). R4B datatypes.html (read 2026-12-06): the regexes
+/// "are informative, not normative", and "The string regex has problems
+/// with unicode - specifically, it might or might not allow unicode
+/// whitespace to some degree depending on unicode support in the regex
+/// engine being used."
+String _asciiWhitespace(String regex) {
+  const space = r' \t\n\x0B\f\r';
+  // Every UTF-16 code unit but those six, for use inside a class.
+  const notSpaceRanges = r'\x00-\x08\x0E-\x1F\x21-￿';
+  final out = StringBuffer();
+  var inClass = false;
+  for (var i = 0; i < regex.length; i++) {
+    final c = regex[i];
+    if (c == r'\' && i + 1 < regex.length) {
+      final next = regex[i + 1];
+      i++;
+      if (next == 's') {
+        out.write(inClass ? space : '[$space]');
+      } else if (next == 'S') {
+        out.write(inClass ? notSpaceRanges : '[^$space]');
+      } else {
+        out
+          ..write(c)
+          ..write(next);
+      }
+      continue;
+    }
+    if (c == '[') inClass = true;
+    if (c == ']') inClass = false;
+    out.write(c);
+  }
+  return out.toString();
+}
+
+/// The regular expressions R4B publishes for its date types
+/// (StructureDefinition-date.json, -dateTime.json, -instant.json, -time.json,
+/// hl7.fhir.r4b.core#4.3.0, the `regex` extension on `<type>.value`), used
+/// when the type's definition is not in the cache.
+const _dateRegexes = {
+  'date':
+      '([0-9]([0-9]([0-9][1-9]|[1-9]0)|[1-9]00)|[1-9]000)(-(0[1-9]|1[0-2])'
+      '(-(0[1-9]|[1-2][0-9]|3[0-1]))?)?',
+  'dateTime':
+      '([0-9]([0-9]([0-9][1-9]|[1-9]0)|[1-9]00)|[1-9]000)(-(0[1-9]|1[0-2])'
+      '(-(0[1-9]|[1-2][0-9]|3[0-1])(T([01][0-9]|2[0-3]):[0-5][0-9]:'
+      r'([0-5][0-9]|60)(\.[0-9]+)?(Z|(\+|-)((0[0-9]|1[0-3]):[0-5][0-9]|'
+      '14:00)))?)?)?',
+  'instant':
+      '([0-9]([0-9]([0-9][1-9]|[1-9]0)|[1-9]00)|[1-9]000)-(0[1-9]|1[0-2])-'
+      '(0[1-9]|[1-2][0-9]|3[0-1])T([01][0-9]|2[0-3]):[0-5][0-9]:'
+      r'([0-5][0-9]|60)(\.[0-9]+)?(Z|(\+|-)((0[0-9]|1[0-3]):[0-5][0-9]|'
+      '14:00))',
+  'time': r'([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?',
+};
+
+/// A constraint arrives as the definition's text; the value as the JSON
+/// scalar. Both are compared as numbers when both parse as one, else as
+/// their text (dates and times sort as text in FHIR's formats).
+int _compareValues(Object value1, Object value2) {
+  final n1 = value1 is num ? value1 : num.tryParse(value1.toString());
+  final n2 = value2 is num ? value2 : num.tryParse(value2.toString());
+  if (n1 != null && n2 != null) return n1.compareTo(n2);
+  return value1.toString().compareTo(value2.toString());
+}
+
+/// HL7's Utilities.isWhitespace (hapifhir/org.hl7.fhir.core master).
+bool _isHl7Whitespace(int c) =>
+    c == 0x20 ||
+    (c >= 0x09 && c <= 0x0D) ||
+    const {
+      0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, //
+      0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, //
+      0x205F, 0x3000,
+    }.contains(c);
+
+final _letterOrDigit = RegExp(r'[\p{L}\p{Nd}]', unicode: true);
+
+/// Java's Character.isLetterOrDigit, which Base64Util uses.
+bool _isLetterOrDigit(int c) {
+  if (c < 0x80) {
+    return (c >= 0x30 && c <= 0x39) ||
+        (c >= 0x41 && c <= 0x5A) ||
+        (c >= 0x61 && c <= 0x7A);
+  }
+  return _letterOrDigit.hasMatch(String.fromCharCode(c));
+}
+
+/// The urls HL7's validator accepts with no definition: BuildExtensions'
+/// constants (BuildExtensions.allConsts, which adds ExtensionUtilities'
+/// own, none at hapifhir/org.hl7.fhir.core 89a4df6d), copied from
+/// org.hl7.fhir.r5/.../utils/BuildExtensions.java at that commit.
+const _buildExtensions = {
+  'http://hl7.org/fhir/build/StructureDefinition/description',
+  'http://hl7.org/fhir/build/StructureDefinition/title',
+  'http://hl7.org/fhir/build/CodeSystem/example-type',
+  'http://hl7.org/fhir/build/StructureDefinition/registered',
+  'http://hl7.org/fhir/build/StructureDefinition/ig',
+  'http://hl7.org/fhir/build/StructureDefinition/example-for',
+  'http://hl7.org/fhir/build/StructureDefinition/path',
+  'http://hl7.org/fhir/build/StructureDefinition/footer',
+  'http://hl7.org/fhir/build/StructureDefinition/footer2',
+  'http://hl7.org/fhir/build/StructureDefinition/entered-in-error-status',
+  'http://hl7.org/fhir/build/StructureDefinition/proposed-order',
+  'http://hl7.org/fhir/build/StructureDefinition/hint',
+  'http://hl7.org/fhir/build/StructureDefinition/layout',
+  'http://hl7.org/fhir/build/StructureDefinition/todo',
+  'http://hl7.org/fhir/build/StructureDefinition/committee-notes',
+  'http://hl7.org/fhir/build/StructureDefinition/uml-dir',
+  'http://hl7.org/fhir/build/StructureDefinition/uml-break',
+  'http://hl7.org/fhir/build/StructureDefinition/svg',
+  'http://hl7.org/fhir/build/StructureDefinition/ocl',
+  'http://hl7.org/fhir/build/StructureDefinition/fixed-name',
+  'http://hl7.org/fhir/build/StructureDefinition/turtle',
+  'http://hl7.org/fhir/build/StructureDefinition/name',
+  'http://hl7.org/fhir/build/StructureDefinition/v2-map',
+  'http://hl7.org/fhir/build/StructureDefinition/v3-map',
+  'http://hl7.org/fhir/build/StructureDefinition/uri',
+  'http://hl7.org/fhir/build/StructureDefinition/website',
+  'http://hl7.org/fhir/build/StructureDefinition/email',
+  'http://hl7.org/fhir/build/StructureDefinition/copyright',
+  'http://hl7.org/fhir/build/StructureDefinition/status',
+  'http://hl7.org/fhir/build/StructureDefinition/introduction',
+  'http://hl7.org/fhir/build/StructureDefinition/notes',
+  'http://hl7.org/fhir/build/StructureDefinition/code',
+  'http://hl7.org/fhir/build/StructureDefinition/type',
+  'http://hl7.org/fhir/build/StructureDefinition/explanation',
+  'http://hl7.org/fhir/build/StructureDefinition/no-binding',
+  'http://hl7.org/fhir/build/StructureDefinition/example',
+  'content',
+  'comment',
+  'response',
+  'list',
+  'http://hl7.org/fhir/build/StructureDefinition/template',
+  'http://hl7.org/fhir/StructureDefinition/elementdefinition-bindingName',
+};

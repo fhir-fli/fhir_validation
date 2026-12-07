@@ -1,6 +1,7 @@
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart';
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/utils/defined_json_node.dart';
 import 'package:fhir_validation/src/validation/expression_fixer.dart';
 
 /// Validates the invariants of a [Node] against the corresponding
@@ -59,11 +60,13 @@ Future<ValidationResults> validateInvariants({
       typeCodes,
       itemValue,
       results,
+      elements,
     );
     // A value that could not be built has had its problem reported; its
     // constraints cannot be evaluated, and saying so for each one only
     // repeats that problem.
     if (context == null) continue;
+    final resources = root == null ? null : _resourcesOf(model, root, itemNode);
     for (final constraint in constraints) {
       final published = constraint.expression;
       if (published != null) {
@@ -80,8 +83,8 @@ Future<ValidationResults> validateInvariants({
             resourceCache,
             context,
             expression,
-            resource: root == null ? null : _resourceOf(model, root, itemNode),
-            rootResource: root == null ? null : _rootResourceOf(model, root),
+            resource: resources?.resource,
+            rootResource: resources?.rootResource,
           );
         } on Object catch (e) {
           // An expression the engine cannot evaluate is reported, not
@@ -168,6 +171,7 @@ FhirNode? _contextFor(
   List<String> typeCodes,
   Object? extractedContext,
   ValidationResults results,
+  Map<String, ElementNode>? elements,
 ) {
   if (extractedContext is Map<String, dynamic>) {
     // An element typed Element or BackboneElement is a structure defined
@@ -181,7 +185,20 @@ FhirNode? _contextFor(
     // (ExampleScenario.instance) and is still not a resource.
     for (final code in typeCodes) {
       if (code == 'Element' || code == 'BackboneElement') {
-        return JsonNode(extractedContext, code);
+        final reference = element.contentReference;
+        final defining =
+            reference == null
+                ? element
+                : elements?[reference.substring(reference.indexOf('#') + 1)] ??
+                    element;
+        return elements == null
+            ? JsonNode(extractedContext, code)
+            : DefinedJsonNode(
+              extractedContext,
+              code,
+              path: defining.path,
+              elements: elements,
+            );
       }
     }
     // A resource: the one being validated, a contained one, a Bundle
@@ -346,30 +363,54 @@ FhirNode _asResource(ValidationModel<FhirNode> model, Node node) {
   return _built[node] = built;
 }
 
-/// `%rootResource`: the resource being validated.
-FhirNode _rootResourceOf(ValidationModel<FhirNode> model, ObjectNode root) =>
-    _asResource(model, root);
-
-/// `%resource`: the contained resource [node] sits inside, if any, else
-/// the resource being validated.
-FhirNode _resourceOf(
+/// `%resource` and `%rootResource` for [node]. R4B fhirpath.html 2.9.1.4
+/// (read 2026-12-06): "%resource // the resource that contains the
+/// original node that is in %context", "%rootResource // the container
+/// resource for the resource identified by %resource".
+///
+/// As HL7's validator sets them (ValidationContext, hapifhir/
+/// org.hl7.fhir.core master): a resource in a Bundle entry, response
+/// outcome or issues, or in a Parameters parameter, starts afresh, both
+/// variables being that resource (forEntry; SpecialElement.fromProperty
+/// names these); a contained resource is %resource and the resource it is
+/// contained in is %rootResource (forContained). Read as the Bundle,
+/// every StructureDefinition in a Bundle failed sdf-8 and sdf-8a, which
+/// compare its elements with %resource.type.
+///
+/// A contained resource is %resource for its own constraints too: HL7
+/// validates it with forContained(element) (InstanceValidator), so obs-7,
+/// which compares `component.code` with `%resource.code`, is checked
+/// against the contained Observation, not the resource around it.
+({FhirNode resource, FhirNode rootResource}) _resourcesOf(
   ValidationModel<FhirNode> model,
   ObjectNode root,
   Node node,
 ) {
-  // Only an element strictly inside a contained resource has it as
-  // %resource; the contained resource itself is an element of the resource
-  // around it (dom-r4b on X.contained compares it with that resource).
-  final inside = [
-    for (final m in RegExp(r'\.contained\[\d+\]').allMatches(node.path))
-      if (m.end < node.path.length) m,
-  ];
-  if (inside.isEmpty) return _asResource(model, root);
-  final containerPath = node.path.substring(0, inside.last.end);
-  final container = _nodeAt(root, containerPath);
-  return container == null
-      ? _asResource(model, root)
-      : _asResource(model, container);
+  Node resource = root;
+  Node rootResource = root;
+  final path = node.path;
+  for (final m in RegExp(
+    r'\.(contained|resource|outcome|issues)(\[\d+\])?',
+  ).allMatches(path)) {
+    if (m.end < path.length && path[m.end] != '.') continue;
+    final contained = m.group(1) == 'contained';
+    final found = _nodeAt(root, path.substring(0, m.end));
+    final value = found is PropertyNode ? found.value : found;
+    if (value is! ObjectNode ||
+        !value.children.any((c) => c.key?.value == 'resourceType')) {
+      continue;
+    }
+    if (contained) {
+      rootResource = resource;
+    } else {
+      rootResource = value;
+    }
+    resource = value;
+  }
+  return (
+    resource: _asResource(model, resource),
+    rootResource: _asResource(model, rootResource),
+  );
 }
 
 /// The node of [root]'s tree whose path is [path], or null.

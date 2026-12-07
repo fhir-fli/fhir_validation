@@ -1,5 +1,76 @@
 # fhir_validation
 
+## [0.13.4]
+
+The structure, cardinality, binding and extension checks are one walk over
+the JSON, led by the definitions (`instance_walker.dart`, new), as HL7's
+InstanceValidator walks it (hapifhir/org.hl7.fhir.core 89a4df6d). Measured
+on all 3,022 R4B examples with `tool/validate_examples.dart` against
+hl7.fhir.r4b.core#4.3.0, compared with the 0.13.3 baseline by
+`tool/compare_examples.py`: examples with no error went from 511 to 2,687;
+errors from 283,474 to 2,289; none threw, before or after. Every error left
+was checked against the example files and is in them:
+- 162 generated Questionnaires use the extension questionnaire-allowedResource,
+  which no package defines, and 129 examples use HL7 build extensions
+  (binding-definition, definition, summary) that HL7's validator does not
+  list either; 15 examples use example.org extensions. Each is an error,
+  as HL7 reports an unknown extension by default.
+- que-2 on 129 Questionnaires that reuse a linkId; cmd-1 on 4 ConceptMaps;
+  sdf-10 on 3 and sdf-4 on 4 StructureDefinitions; csd-1 on 2 CodeSystems;
+  SearchParameter.base missing on 10; CodeSystem.status missing on 1.
+With hl7.terminology.r4 and hl7.fhir.uv.extensions.r4#5.4.1 loaded too, as
+HL7's ValidationEngine loads them for R4B, 2,679 have no error: 180 of the
+generated Questionnaires give questionnaire-maxOccurs a value below 2, its
+minValueInteger in 5.4.1.
+
+Not checked yet: slices of a profile, ele-1 on a primitive given only by
+its `_name` part, value set filters, an extension's context, maxLength,
+and a complex fixed[x] or pattern[x].
+
+- An element is found by its definition: by its exact name, or as a
+  choice `name[x]` with the type's suffix, matched case-sensitively; an
+  element by contentReference takes the definition it names. A name no
+  definition has is reported as written, never guessed as a choice: tst-5
+  read `response` as `responseCode`.
+- A datatype's own backbone elements (`Timing.repeat`), a Bundle entry's
+  resource and a contained resource are validated against their own
+  definitions. They were reported as not found.
+- The JSON shape is checked as HL7's JsonParser checks it, in its words:
+  an array where one value is allowed, a single value where an array is
+  required, an object where a primitive is, an empty array, an empty
+  object. "Extension must be an ObjectNode" is now "This property must be
+  an object, not a Primitive property".
+- A primitive's `_name` partner, alone or beside a null, counts as the
+  element, and its extensions are validated (`_valueCode` included).
+- An extension not in the cache is an error, except the 42 build
+  extensions HL7 lists (BuildExtensions) and the urls HL7 lets through by default (nema.org,
+  `http://hl7.org/fhir/tools/StructureDefinition/`,
+  structuredefinition-expression). A relative url is checked only inside
+  a known extension.
+- base64Binary and markdown skip the type's regex, as HL7 does. base64 is
+  checked as HL7's Base64Util checks it; whitespace in it is a warning. A
+  4.8 MB attachment overflowed the stack.
+- A regex `\s` is Java's: space, tab, newline, vertical tab, form feed,
+  return. A no-break space is not whitespace.
+- A pattern on a primitive is its exact value, not a regex
+  (ElementDefinition.pattern[x]).
+- `%resource` and `%rootResource` follow HL7's ValidationContext: a Bundle
+  entry's resource, a Parameters resource and an OperationOutcome are each
+  both; a contained resource is `%resource` and its container
+  `%rootResource`. sdf-8 and dom-3 failed inside Bundles.
+- A code from a code system the cache cannot list is a warning that it
+  could not be checked, not an invalid code.
+- The JSON reader decodes escapes (RFC 8259 section 7): `\n` was read as
+  the letter n, `\f` as f, `é` as u00e9.
+- Element definitions with a slice name (`:` in the id) no longer replace
+  the base element of the same path.
+- Needs fhir_path 0.15.5: `hasValue()` on a complex element is false, so
+  ele-1 fails on an element with only an id.
+- Test changes: the structure test's `given` is now an array, because
+  HumanName.given repeats and HL7's parser rejects a bare string; the
+  extension test expects HL7's wording above; the binding test expects
+  the binding message the walker gives.
+
 ## [0.13.3]
 
 Whole resources validated against the published R4B definitions

@@ -64,11 +64,23 @@ Map<String, ElementNode> extractElements(FhirNode structureDefinition) {
       structureDefinition.getChildByName(part)?.getChildrenByName('element') ??
       const <FhirNode>[];
   final snapshot = elementsOf('snapshot');
-  return {
-    for (final element
-        in snapshot.isNotEmpty ? snapshot : elementsOf('differential'))
-      ElementNode(element).path: ElementNode(element),
-  };
+  final elements = <String, ElementNode>{};
+  for (final element
+      in snapshot.isNotEmpty ? snapshot : elementsOf('differential')) {
+    // A slice, and everything inside one, shares its path with the element
+    // it slices; its id names the slice. R4B elementdefinition.html
+    // 2.30.0.3 ElementDefinition.id (read 2026-12-06): "For each token in
+    // the path, use the syntax pathpart:slicename/reslicename"
+    // (`Extension.extension:text.url`). Keyed by
+    // path, the last slice used to stand for the element, so a complex
+    // extension's last slice (max 1, a fixed url) was applied to every
+    // sub-extension. The unsliced element is the one a path stands for.
+    final id = element.getChildByName('id')?.primitiveValue;
+    if (id != null && id.contains(':')) continue;
+    final node = ElementNode(element);
+    elements.putIfAbsent(node.path, () => node);
+  }
+  return elements;
 }
 
 /// The type codes of [element]. A definition's first element has no type

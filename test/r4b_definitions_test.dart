@@ -196,7 +196,8 @@ void main() {
 
     test('is checked by its own rules: a nested item needs a type', () async {
       final q = questionnaire('1.1');
-      ((q['item'] as List).first['item'] as List).first.remove('type');
+      final outer = (q['item'] as List).first as Map<String, dynamic>;
+      ((outer['item'] as List).first as Map<String, dynamic>).remove('type');
       final r = await validate(q);
       expect(errors(r), contains(contains('item[0].item[0].type')));
     });

@@ -1,11 +1,14 @@
 // Validates every example of a FHIR package against that package's own
 // definitions, one line per example, written as it goes.
 //
-//   dart run tool/validate_examples.dart <package dir> <examples dir> <out>
+//   dart run tool/validate_examples.dart <examples dir> <out> <package dir>...
 //
-// <package dir> is an unpacked NPM package (its StructureDefinitions,
-// ValueSets and CodeSystems are loaded); <examples dir> holds one JSON
-// resource per file. Each output line: file, number of errors, the errors.
+// Each <package dir> is an unpacked NPM package (its StructureDefinitions,
+// ValueSets and CodeSystems are loaded). Load what HL7's validator loads
+// for R4B (ValidationEngine.loadTx and loadExt, hapifhir/org.hl7.fhir.core):
+// hl7.fhir.r4b.core, hl7.terminology.r4 and hl7.fhir.uv.extensions.r4.
+// <examples dir> holds one JSON resource per file. Each output line:
+// file, number of errors, the errors.
 // Run it before and after a change to see what the change did to examples
 // HL7 published as valid. R4B only (the r4Validation model).
 import 'dart:convert';
@@ -16,13 +19,16 @@ import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
 import 'package:fhir_validation/fhir_validation.dart';
 
 Future<void> main(List<String> args) async {
-  if (args.length != 3) {
-    stderr.writeln('usage: validate_examples <package> <examples> <out>');
+  if (args.length < 3) {
+    stderr.writeln('usage: validate_examples <examples> <out> <package>...');
     exit(64);
   }
   final cache = CanonicalResourceCache();
   var loaded = 0;
-  for (final f in Directory(args[0]).listSync().whereType<File>()) {
+  for (final f
+      in [
+        for (final dir in args.skip(2)) ...Directory(dir).listSync(),
+      ].whereType<File>()) {
     if (!f.path.endsWith('.json')) continue;
     final Object? json;
     try {
@@ -42,9 +48,9 @@ Future<void> main(List<String> args) async {
   }
   stderr.writeln('definitions loaded: $loaded');
 
-  final out = File(args[2]).openWrite();
+  final out = File(args[1]).openWrite();
   final files =
-      Directory(args[1])
+      Directory(args[0])
           .listSync()
           .whereType<File>()
           .where((f) => f.path.endsWith('.json'))

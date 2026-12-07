@@ -85,13 +85,19 @@ void main() {
               ..children.add(
                 ObjectNode(path: 'Patient.name[0]')
                   ..children.add(
+                    // HumanName.given repeats (max *), so its JSON is an
+                    // array. The test gave a bare string, which HL7's
+                    // parser rejects ("must be a JSON Array").
                     PropertyNode(path: 'Patient.name[0].given')
                       ..key = ValueNode('given', 'given')
-                      ..value = LiteralNode(
-                        'John',
-                        'John',
-                        path: 'Patient.name[0].given',
-                      ),
+                      ..value = (ArrayNode(path: 'Patient.name[0].given')
+                        ..children.add(
+                          LiteralNode(
+                            'John',
+                            'John',
+                            path: 'Patient.name[0].given[0]',
+                          ),
+                        )),
                   ),
               )),
         );
@@ -206,7 +212,8 @@ void main() {
       expect(
         results.results.map((r) => r.diagnostics),
         contains(
-          contains('"bogus" is not a valid code in the required value set'),
+          'Code "bogus" is not valid according to ValueSet '
+          'http://example.org/vs/status',
         ),
       );
     });
@@ -259,6 +266,44 @@ void main() {
       expect(
         diagnostics,
         contains(contains('less than the minimum allowed value: 10')),
+      );
+    });
+
+    test('a pattern on a primitive is its exact value, not a regex', () async {
+      // ElementDefinition.pattern[x] (StructureDefinition-ElementDefinition
+      // .json, hl7.fhir.r4b.core#4.3.0): "When pattern[x] is used to
+      // constrain a primitive, it means that the value provided in the
+      // pattern[x] must match the instance value exactly." It was matched
+      // as a regular expression, so ".*" let any value through.
+      Future<List<String>> check(String value) async {
+        final node = ObjectNode(path: 'Observation')
+          ..children.add(
+            PropertyNode(path: 'Observation.id')
+              ..key = ValueNode('id', 'id')
+              ..value = LiteralNode(value, value, path: 'Observation.id'),
+          );
+        final results = await validateStructure(
+          model: testModel,
+          node: node,
+          elements: {
+            'Observation.id': element({
+              'path': 'Observation.id',
+              'type': [
+                {'code': 'string'},
+              ],
+              'patternString': '.*',
+            }),
+          },
+          type: 'Observation',
+          resourceCache: CanonicalResourceCache(),
+        );
+        return results.results.map((r) => r.diagnostics).toList();
+      }
+
+      expect(await check('.*'), isEmpty);
+      expect(
+        await check('anything'),
+        contains(contains('does not match the required pattern: .*')),
       );
     });
 
