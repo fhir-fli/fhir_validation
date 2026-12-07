@@ -25,6 +25,8 @@ void main() {
   const engine = FhirValidationEngine(r4Validation);
   const vitalsigns = 'http://hl7.org/fhir/StructureDefinition/vitalsigns';
   const resprate = 'http://hl7.org/fhir/StructureDefinition/resprate';
+  const deviceMetric =
+      'http://hl7.org/fhir/StructureDefinition/devicemetricobservation';
 
   Map<String, dynamic> example() =>
       jsonDecode(
@@ -103,6 +105,42 @@ void main() {
   });
 
   group('slices', () {
+    test('a required slice of an element that is absent', () async {
+      // HL7's checkCardinalities counts every child definition, slices
+      // included, whether or not anything matched it: no category at all
+      // is both Observation.category's minimum and VSCat's.
+      final r = await validate(claiming([vitalsigns])..remove('category'));
+      const element =
+          'Observation.category: Observation.category: minimum required = '
+          '1, but only found 0 (from $vitalsigns|4.3.0)';
+      const slice =
+          "Observation: Slice 'Observation.category:VSCat': a matching "
+          'slice is required, but not found (from $vitalsigns|4.3.0). '
+          'Note that other slices are allowed in addition to this '
+          'required slice';
+      expect(errors(r), containsAll([element, slice]));
+    });
+
+    test('a primitive given only by its _name part is in its slice', () {
+      // devicemetricobservation slices effective[x] by type, closed, and
+      // requires effectiveDateTime; a dateTime with only an extension is
+      // a dateTime (HL7's JsonParser joins name and _name).
+      return validate(
+        claiming([deviceMetric])
+          ..remove('effectiveDateTime')
+          ..['_effectiveDateTime'] = {
+            'extension': [
+              {
+                'url':
+                    'http://hl7.org/fhir/StructureDefinition/'
+                    'data-absent-reason',
+                'valueCode': 'unknown',
+              },
+            ],
+          },
+      ).then((r) => expect(errors(r), isNot(contains(contains('slice')))));
+    });
+
     test("HL7's example is in its profiles' slices", () async {
       final r = await validate(claiming([vitalsigns, resprate]));
       expect(

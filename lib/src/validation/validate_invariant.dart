@@ -134,10 +134,22 @@ Future<bool> evaluatesTrue({
   ObjectNode? root,
   Map<String, ElementNode>? elements,
 }) async {
+  // A primitive given only by its `_name` part (an id or extensions, no
+  // value) is still a value of its type, as HL7's JsonParser joins `name`
+  // and `_name` into one element: it is that primitive with no value.
+  final segments = node.path.split('.');
+  final partnerOnly = segments.last.startsWith('_');
+  final path =
+      partnerOnly
+          ? [
+            ...segments.take(segments.length - 1),
+            segments.last.substring(1),
+          ].join('.')
+          : node.path;
   final typeCodes =
       element.path.endsWith('[x]')
           ? [
-            if (findCode(element, node.path.replaceAll(RegExp(r'\[\d+\]$'), ''))
+            if (findCode(element, path.replaceAll(RegExp(r'\[\d+\]$'), ''))
                 case final String code)
               code,
           ]
@@ -147,7 +159,7 @@ Future<bool> evaluatesTrue({
     node,
     element,
     typeCodes,
-    _valueOf(node, element),
+    partnerOnly ? {'_value': _nodeToMap(node)} : _valueOf(node, element),
     ValidationResults(),
     elements,
   );
