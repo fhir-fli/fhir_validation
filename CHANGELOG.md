@@ -16,6 +16,12 @@
   be evaluated: ... 'JsonNode' is not a subtype of type 'FhirBase'":
   fhir_path 0.15.6 reads a value set loaded as plain JSON. Needs fhir_path
   ^0.15.6.
+- Run over all 3,022 R4B core examples, before and after each change (the
+  slice fixes alone, then with fhir_path 0.15.6): 2,526 clean, 496 with
+  errors, none thrown, in every run; no message added or removed. No core
+  example claims lipidprofile, and those claiming vitalsigns or
+  devicemetricobservation carry what the new checks look for; the new tests
+  in test/slicing_test.dart cover the three cases.
 
 ## [0.13.5]
 
