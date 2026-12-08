@@ -15,9 +15,15 @@ Future<ValidationResults> validateInvariants({
   required ResourceCache resourceCache,
   ObjectNode? root,
   Map<String, ElementNode>? elements,
+  PropertyNode? partner,
 }) async {
   final constraints = element.constraints;
   if (constraints.isEmpty) return results;
+  // A primitive's `_name` part ([partner]: its id and extensions) is part
+  // of the same element: HL7's JsonParser joins `name` and `_name`, and
+  // InstanceValidator.checkInvariants runs on the joined element. [node]
+  // is [partner] itself when the primitive has no value.
+  final partnerOnly = identical(node, partner);
 
   // A choice of type, `value[x]`: the one type the property's name gives
   // (`valueString` is a string). Built as each of its types in turn, every
@@ -25,7 +31,12 @@ Future<ValidationResults> validateInvariants({
   final typeCodes =
       element.path.endsWith('[x]')
           ? [
-            if (findCode(element, node.path.replaceAll(RegExp(r'\[\d+\]$'), ''))
+            if (findCode(
+                  element,
+                  _withoutUnderscore(
+                    node.path,
+                  ).replaceAll(RegExp(r'\[\d+\]$'), ''),
+                )
                 case final String code)
               code,
           ]
@@ -39,29 +50,65 @@ Future<ValidationResults> validateInvariants({
     return results;
   }
 
-  final value = _valueOf(node, element);
+  final value = partnerOnly ? null : _valueOf(node, element);
+  final parts =
+      partner == null
+          ? null
+          : (_nodeToMap(partner) as Map<String, dynamic>)[partner.key!.value];
   // A repeating element is constrained item by item: a constraint's
   // context is one instance of the element (ElementDefinition.constraint;
   // HL7's InstanceValidator checks the invariants of each element it
-  // walks).
-  final items =
-      value is List
-          ? [
-            for (var i = 0; i < value.length; i++)
-              (_itemNode(node, i) ?? node, value[i]),
-          ]
-          : [(node, value)];
+  // walks). A repeating primitive's two arrays line up by position, a null
+  // holding the place of a missing value or `_name` part (R4B json.html
+  // 2.6.2.3); a place with neither is no element.
+  final items = <(Node, Object?, Map<String, dynamic>?)>[];
+  if (value is List || parts is List) {
+    final values = value is List ? value : const <Object?>[];
+    final partList = parts is List ? parts : const <Object?>[];
+    for (var i = 0; i < values.length || i < partList.length; i++) {
+      final v = i < values.length ? values[i] : null;
+      final p = i < partList.length ? _part(partList[i]) : null;
+      // A null with no `_name` part beside it is not a value; the structure
+      // checks report it.
+      if (v == null && p == null) continue;
+      final itemNode =
+          v != null || partnerOnly
+              ? _itemNode(node, i)
+              : (partner == null ? null : _itemNode(partner, i));
+      items.add((itemNode ?? node, v, p));
+    }
+  } else {
+    final p = _part(parts);
+    if (value != null || p != null) items.add((node, value, p));
+  }
 
-  for (final (itemNode, itemValue) in items) {
-    final context = _contextFor(
-      model,
-      itemNode,
-      element,
-      typeCodes,
-      itemValue,
-      results,
-      elements,
-    );
+  for (final (itemNode, itemValue, part) in items) {
+    // The value joined with its `_name` part, as the model builds a
+    // primitive from JSON (`{'value': ..., '_value': {...}}`); a value the
+    // model refuses that way is tried as the value alone, as before.
+    var context =
+        part == null
+            ? null
+            : _contextFor(
+              model,
+              itemNode,
+              element,
+              typeCodes,
+              {'value': itemValue, '_value': part},
+              itemValue == null ? results : ValidationResults(),
+              elements,
+            );
+    if (context == null && (part == null || itemValue != null)) {
+      context = _contextFor(
+        model,
+        itemNode,
+        element,
+        typeCodes,
+        itemValue,
+        results,
+        elements,
+      );
+    }
     // A value that could not be built has had its problem reported; its
     // constraints cannot be evaluated, and saying so for each one only
     // repeats that problem.
@@ -137,15 +184,8 @@ Future<bool> evaluatesTrue({
   // A primitive given only by its `_name` part (an id or extensions, no
   // value) is still a value of its type, as HL7's JsonParser joins `name`
   // and `_name` into one element: it is that primitive with no value.
-  final segments = node.path.split('.');
-  final partnerOnly = segments.last.startsWith('_');
-  final path =
-      partnerOnly
-          ? [
-            ...segments.take(segments.length - 1),
-            segments.last.substring(1),
-          ].join('.')
-          : node.path;
+  final partnerOnly = node.path.split('.').last.startsWith('_');
+  final path = _withoutUnderscore(node.path);
   final typeCodes =
       element.path.endsWith('[x]')
           ? [
@@ -196,6 +236,21 @@ Severity _severity(ElementConstraint constraint) {
     _ => Severity.information,
   };
 }
+
+/// [path] with the `_` of a primitive's `_name` part taken off its last
+/// segment (`Patient._birthDate` is `Patient.birthDate`).
+String _withoutUnderscore(String path) {
+  final dot = path.lastIndexOf('.');
+  return path.startsWith('_', dot + 1)
+      ? '${path.substring(0, dot + 1)}${path.substring(dot + 2)}'
+      : path;
+}
+
+/// One item of a `_name` part: its id and extensions, or null when it
+/// holds nothing (a placeholder null, or an empty object, which the
+/// structure checks report).
+Map<String, dynamic>? _part(Object? item) =>
+    item is Map<String, dynamic> && item.isNotEmpty ? item : null;
 
 /// The JSON value [node] holds for [element]: a property's value, or the
 /// node itself.

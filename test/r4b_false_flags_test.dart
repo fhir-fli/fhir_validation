@@ -618,4 +618,68 @@ void main() {
       );
     },
   );
+
+  // A primitive's value and its `_name` part are one element: HL7's
+  // JsonParser joins them, and InstanceValidator (hapifhir/org.hl7.fhir.core
+  // 89a4df6d) runs checkInvariants on every element it walks, so ele-1,
+  // `hasValue() or (children().count() > id.count())`, sees the id and
+  // extensions of a value given only by its `_name` part. In a list the
+  // two arrays line up by position, with nulls as placeholders (R4B
+  // json.html 2.6.2.3, read 2026-12-08 from the published page).
+  group('a primitive given by its _name part', () {
+    const absent = {
+      'extension': [
+        {'url': dar, 'valueCode': 'unknown'},
+      ],
+    };
+    List<String> warnings(ValidationResults r) => issues(r, 'warning');
+
+    test('with only an id it fails ele-1', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        '_birthDate': {'id': 'x'},
+      });
+      expect(errors(r), contains(startsWith('Patient._birthDate: ')));
+      expect(errors(r), contains(contains('(ele-1)')));
+    });
+
+    test('with an extension it holds', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        '_birthDate': absent,
+      });
+      expect(errors(r), isEmpty);
+    });
+
+    test('in a list, with only an id, it fails ele-1', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'name': [
+          {
+            'given': ['a', null],
+            '_given': [
+              null,
+              {'id': 'x'},
+            ],
+          },
+        ],
+      });
+      expect(errors(r), contains(contains('(ele-1)')));
+      expect(warnings(r), isNot(contains(contains('context type'))));
+    });
+
+    test('in a list, with an extension, it holds', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'name': [
+          {
+            'given': ['a', null],
+            '_given': [null, absent],
+          },
+        ],
+      });
+      expect(errors(r), isEmpty);
+      expect(warnings(r), isNot(contains(contains('context type'))));
+    });
+  });
 }
