@@ -16,6 +16,7 @@ Future<ValidationResults> validateInvariants({
   ObjectNode? root,
   Map<String, ElementNode>? elements,
   PropertyNode? partner,
+  Future<FHIRPathEngine>? engine,
 }) async {
   final constraints = element.constraints;
   if (constraints.isEmpty) return results;
@@ -126,8 +127,7 @@ Future<ValidationResults> validateInvariants({
         final bool holds;
         try {
           holds = await _evaluateConstraint(
-            model,
-            resourceCache,
+            await (engine ?? engineFor(model, resourceCache)),
             context,
             expression,
             resource: resources?.resource,
@@ -180,6 +180,7 @@ Future<bool> evaluatesTrue({
   required String expression,
   ObjectNode? root,
   Map<String, ElementNode>? elements,
+  Future<FHIRPathEngine>? engine,
 }) async {
   // A primitive given only by its `_name` part (an id or extensions, no
   // value) is still a value of its type, as HL7's JsonParser joins `name`
@@ -206,8 +207,7 @@ Future<bool> evaluatesTrue({
   if (context == null) return false;
   final resources = root == null ? null : _resourcesOf(model, root, node);
   return _evaluateConstraint(
-    model,
-    resourceCache,
+    await (engine ?? engineFor(model, resourceCache)),
     context,
     expression,
     resource: resources?.resource,
@@ -390,22 +390,29 @@ bool _aPartWasReported(Node node, ValidationResults results) {
   return results.results.any((r) => r.path.startsWith(prefix));
 }
 
-Future<bool> _evaluateConstraint(
+/// A FHIRPath engine over the version's binding and the same cache the rest
+/// of the validation reads. One validation makes one and evaluates every
+/// constraint with it, as HL7's InstanceValidator keeps one FHIRPathEngine
+/// (its `fpe`) for the whole validation; one was built for every
+/// constraint.
+Future<FHIRPathEngine> engineFor(
   ValidationModel<FhirNode> model,
   ResourceCache resourceCache,
+) => FHIRPathEngine.create(
+  FhirWorkerContext(binding: model.pathBinding, resourceCache: resourceCache),
+);
+
+Future<bool> _evaluateConstraint(
+  FHIRPathEngine engine,
   FhirNode context,
   String expression, {
   FhirNode? resource,
   FhirNode? rootResource,
 }) async {
-  // Evaluate the FHIRPath expression using the context, over the version's
-  // binding and the same cache the rest of the validation reads, with
-  // %resource and %rootResource set as the FHIRPath spec defines them for
-  // invariants: the resource that contains the element (a contained
-  // resource for its own elements) and the resource being validated.
-  final engine = await FHIRPathEngine.create(
-    FhirWorkerContext(binding: model.pathBinding, resourceCache: resourceCache),
-  );
+  // Evaluate the FHIRPath expression using the context, with %resource and
+  // %rootResource set as the FHIRPath spec defines them for invariants:
+  // the resource that contains the element (a contained resource for its
+  // own elements) and the resource being validated.
   final result = await engine.evaluateWithContext(
     null,
     resource ?? (context.isResource ? context : null),
