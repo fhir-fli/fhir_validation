@@ -25,6 +25,8 @@ void main() {
   const engine = FhirValidationEngine(r4Validation);
   const vitalsigns = 'http://hl7.org/fhir/StructureDefinition/vitalsigns';
   const resprate = 'http://hl7.org/fhir/StructureDefinition/resprate';
+  const deviceMetric =
+      'http://hl7.org/fhir/StructureDefinition/devicemetricobservation';
 
   Map<String, dynamic> example() =>
       jsonDecode(
@@ -103,11 +105,47 @@ void main() {
   });
 
   group('slices', () {
+    test('a required slice of an element that is absent', () async {
+      // HL7's checkCardinalities counts every child definition, slices
+      // included, whether or not anything matched it: no category at all
+      // is both Observation.category's minimum and VSCat's.
+      final r = await validate(claiming([vitalsigns])..remove('category'));
+      const element =
+          'Observation.category: Observation.category: minimum required = '
+          '1, but only found 0 (from $vitalsigns|4.3.0)';
+      const slice =
+          "Observation: Slice 'Observation.category:VSCat': a matching "
+          'slice is required, but not found (from $vitalsigns|4.3.0). '
+          'Note that other slices are allowed in addition to this '
+          'required slice';
+      expect(errors(r), containsAll([element, slice]));
+    });
+
+    test('a primitive given only by its _name part is in its slice', () {
+      // devicemetricobservation slices effective[x] by type, closed, and
+      // requires effectiveDateTime; a dateTime with only an extension is
+      // a dateTime (HL7's JsonParser joins name and _name).
+      return validate(
+        claiming([deviceMetric])
+          ..remove('effectiveDateTime')
+          ..['_effectiveDateTime'] = {
+            'extension': [
+              {
+                'url':
+                    'http://hl7.org/fhir/StructureDefinition/'
+                    'data-absent-reason',
+                'valueCode': 'unknown',
+              },
+            ],
+          },
+      ).then((r) => expect(errors(r), isNot(contains(_aboutSlicing))));
+    });
+
     test("HL7's example is in its profiles' slices", () async {
       final r = await validate(claiming([vitalsigns, resprate]));
       expect(
         [...errors(r), ...issues(r, 'information')],
-        isNot(contains(contains('slice'))),
+        isNot(contains(_aboutSlicing)),
       );
     });
 
@@ -258,7 +296,7 @@ void main() {
 
     test('values in their slices, in order, are fine', () async {
       final r = await validate(withIds(['urn:mrn', 'urn:ssn']));
-      expect(errors(r), isNot(contains(contains('slice'))));
+      expect(errors(r), isNot(contains(_aboutSlicing)));
     });
 
     test('a value in no slice is an error when slicing is closed', () async {
@@ -287,4 +325,93 @@ void main() {
       );
     });
   });
+
+  group('a discriminator through resolve()', () {
+    // lipidprofile slices DiagnosticReport.result by resolve().code,
+    // ordered and closed; its LDL slice's code has a required binding, so
+    // HL7's sliceMatches adds memberOf for it. No HL7 example claims
+    // lipidprofile; this report is built for the test, its codes the
+    // profiles' own (cholesterol, triglyceride, hdlcholesterol fixed or
+    // pattern codes; LDL from lipid-ldl-codes).
+    const lipid = 'http://hl7.org/fhir/StructureDefinition/lipidprofile';
+    Map<String, dynamic> observation(String id, String code, [String? d]) => {
+      'resourceType': 'Observation',
+      'id': id,
+      'status': 'final',
+      'code': {
+        'coding': [
+          {
+            'system': 'http://loinc.org',
+            'code': code,
+            if (d != null) 'display': d,
+          },
+        ],
+      },
+    };
+    Map<String, dynamic> report(List<String> results) => {
+      'resourceType': 'DiagnosticReport',
+      'meta': {
+        'profile': [lipid],
+      },
+      'contained': [
+        observation(
+          'chol',
+          '35200-5',
+          'Cholesterol [Moles/​volume] in Serum or Plasma',
+        ),
+        observation(
+          'trig',
+          '35217-9',
+          'Triglyceride [Moles/​volume] in Serum or Plasma',
+        ),
+        observation('hdl', '2085-9', 'HDL Cholesterol'),
+        observation('ldl', '18262-6'),
+        observation('other', '1234-5'),
+      ],
+      'status': 'final',
+      'code': {
+        'coding': [
+          {'system': 'http://loinc.org', 'code': '57698-3'},
+        ],
+      },
+      'result': [
+        for (final r in results) {'reference': '#$r'},
+      ],
+    };
+
+    test('results in their slices, in order, the LDL one by memberOf', () {
+      return validate(
+        report(['chol', 'trig', 'hdl', 'ldl']),
+      ).then((r) => expect(errors(r), isNot(contains(_aboutSlicing))));
+    });
+
+    test('results out of order', () async {
+      final r = await validate(report(['trig', 'chol', 'hdl']));
+      expect(
+        errors(r),
+        contains(
+          'DiagnosticReport.result[1]: As specified by profile '
+          "$lipid|4.3.0, Element 'result' is out of order in ordered slice",
+        ),
+      );
+    });
+
+    test('a result in no slice, slicing closed', () async {
+      final r = await validate(report(['chol', 'trig', 'hdl', 'other']));
+      expect(
+        errors(r),
+        contains(
+          startsWith(
+            'DiagnosticReport.result[3]: This element does not match any '
+            'known slice defined in the profile $lipid|4.3.0 and slicing is '
+            'CLOSED: ',
+          ),
+        ),
+      );
+    });
+  });
 }
+
+/// Any message about slices or slicing ("Slicing cannot be evaluated", "a
+/// matching slice is required", ...).
+final Matcher _aboutSlicing = matches(RegExp('slic', caseSensitive: false));

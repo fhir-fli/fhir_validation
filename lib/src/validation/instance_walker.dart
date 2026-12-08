@@ -349,6 +349,22 @@ class _Walker {
 
     if (_does(InstanceCheck.cardinality)) {
       _cardinality(node, definitions, children, matched);
+      // A sliced element with no value at all: its slices are still
+      // counted, as HL7's checkCardinalities counts every child definition,
+      // slices included, whether or not anything matched it
+      // (InstanceValidator 89a4df6d).
+      for (final element in children) {
+        if (matched.containsKey(element) || Slicing.of(element) == null) {
+          continue;
+        }
+        final slices = [
+          for (final c in all)
+            if (isSlice(c) && c.path == element.path) c,
+        ];
+        if (slices.isNotEmpty) {
+          await _sliceCardinality(node, definitions, slices, const []);
+        }
+      }
     }
 
     for (final MapEntry(key: element, value: properties) in matched.entries) {
@@ -370,14 +386,15 @@ class _Walker {
         ];
         final slicing = Slicing.of(element);
         final itemDefinitions =
-            slicing != null && slices.isNotEmpty && valueProperty != null
+            slicing != null && slices.isNotEmpty
                 ? await _assignSlices(
                   node,
                   definitions,
                   element,
                   slicing,
                   slices,
-                  valueProperty,
+                  name,
+                  _items(valueProperty, partner),
                 )
                 : null;
         await _element(
@@ -1323,13 +1340,11 @@ class _Walker {
     ElementNode slicer,
     Slicing slicing,
     List<ElementNode> slices,
-    PropertyNode property,
+    String name,
+    List<Node> items,
   ) async {
     final model = this.model;
     if (model == null) return null;
-    final value = property.value;
-    final items =
-        value is ArrayNode ? value.children : [if (value != null) value];
     final assigned = <ElementNode>[];
     final url = definitions.url;
     var unsupported = false;
@@ -1435,7 +1450,7 @@ class _Walker {
           _error(
             items[i],
             'As specified by profile $url, Element '
-            "'${property.key?.value}' is out of order in ordered slice",
+            "'$name' is out of order in ordered slice",
             null,
           );
         }
@@ -1446,6 +1461,29 @@ class _Walker {
       await _sliceCardinality(owner, definitions, slices, assigned);
     }
     return assigned;
+  }
+
+  /// The values of one element, by position: [value]'s, and where a
+  /// primitive has only its `_name` part ([partner]), that part, as HL7's
+  /// JsonParser joins the two into one element per position.
+  List<Node> _items(PropertyNode? value, PropertyNode? partner) {
+    List<Node> of(PropertyNode? p) => switch (p?.value) {
+      final ArrayNode a => a.children,
+      final Node n => [n],
+      null => const [],
+    };
+    final values = of(value);
+    final parts = of(partner);
+    return [
+      for (var i = 0; i < values.length || i < parts.length; i++)
+        if (i < values.length &&
+            !(values[i] is LiteralNode &&
+                (values[i] as LiteralNode).value == null &&
+                i < parts.length))
+          values[i]
+        else
+          parts[i],
+    ];
   }
 
   /// Whether [item], value [index] of its list, passes [test].

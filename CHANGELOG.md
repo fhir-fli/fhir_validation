@@ -1,5 +1,28 @@
 # fhir_validation
 
+## [0.13.6]
+
+- A required slice of an element that has no value at all is reported, as
+  HL7's checkCardinalities counts every child definition, slices included,
+  whether anything matched it or not (InstanceValidator 89a4df6d): an
+  Observation claiming vitalsigns with no category now gets VSCat's
+  "a matching slice is required" as well as category's minimum.
+- A primitive given only by its `_name` part (an extension, no value) is in
+  the slice its type puts it in, as HL7's JsonParser joins `name` and
+  `_name` into one element: `_effectiveDateTime` with a data-absent-reason
+  is in devicemetricobservation's effectiveDateTime slice.
+- A slice discriminator through `resolve()` whose slice has a required
+  binding (lipidprofile's LDL result) no longer fails with "Slicing cannot
+  be evaluated: ... 'JsonNode' is not a subtype of type 'FhirBase'":
+  fhir_path 0.15.6 reads a value set loaded as plain JSON. Needs fhir_path
+  ^0.15.6.
+- Run over all 3,022 R4B core examples, before and after each change (the
+  slice fixes alone, then with fhir_path 0.15.6): 2,526 clean, 496 with
+  errors, none thrown, in every run; no message added or removed. No core
+  example claims lipidprofile, and those claiming vitalsigns or
+  devicemetricobservation carry what the new checks look for; the new tests
+  in test/slicing_test.dart cover the three cases.
+
 ## [0.13.5]
 
 A resource is now checked against the profiles it claims in `meta.profile`,
