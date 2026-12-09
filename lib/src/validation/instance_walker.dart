@@ -1367,7 +1367,7 @@ class _Walker {
       results.addResult(
         item,
         'Found multiple matching profiles among ${good.length} choices: '
-        '${good.keys.join(', ')}',
+        '${(good.keys.toList()..sort()).join(', ')}',
         Severity.warning,
       );
       good.forEach(addMarked);

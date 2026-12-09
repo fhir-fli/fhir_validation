@@ -136,3 +136,47 @@ with open(f'{OUT}/ig/StructureDefinition-fixed-high-4.0.json') as f:
 with open(f'{OUT}/ig/StructureDefinition-fixed-high-4.0.json', 'w') as f:
     f.write(text)
 observation('o14-high-4-against-4.0', four, chol, {'value': 4})
+
+# Type profiles (ElementDefinition.type.profile), HL7's
+# checkChildByDefinition: R4B Observation.referenceRange.low is a
+# SimpleQuantity.
+plain = {'resourceType': 'Observation', 'status': 'final',
+         'code': {'text': 'x'}, 'valueQuantity': {'value': 6.3}}
+write('t1-simplequantity-comparator',
+      dict(plain, referenceRange=[{'low': {'value': 1, 'comparator': '>'}}]))
+write('t2-simplequantity-plain',
+      dict(plain, referenceRange=[{'low': {'value': 1, 'unit': 'mg'}}]))
+with_unit = profile('SimpleQuantity', 'quantity-with-unit', 'Quantity.unit',
+                    'min', 1)
+
+
+def low_profiles(name, profiles):
+    with open(f'{FIXTURES}/StructureDefinition-Observation.json') as f:
+        sd = json.load(f)
+    url = f'http://example.org/{name}'
+    sd.update(url=url, id=name, name=name.replace('-', ''),
+              derivation='constraint',
+              baseDefinition='http://hl7.org/fhir/StructureDefinition/'
+              'Observation')
+    low = [{'code': 'Quantity', 'profile': profiles}]
+    for e in sd['snapshot']['element']:
+        if e['id'] == 'Observation.referenceRange.low':
+            e['type'] = low
+    sd['differential'] = {'element': [
+        {'id': 'Observation.referenceRange.low',
+         'path': 'Observation.referenceRange.low', 'type': low}]}
+    with open(f'{OUT}/ig/StructureDefinition-{name}.json', 'w') as f:
+        json.dump(sd, f, indent=1)
+    return url
+
+
+either = low_profiles('low-either', [
+    'http://hl7.org/fhir/StructureDefinition/SimpleQuantity', with_unit])
+unknown = low_profiles('low-unknown', ['http://example.org/no-such-quantity'])
+for case, url, low in [
+        ('t3-either-one-holds', either, {'value': 1}),
+        ('t4-either-both-hold', either, {'value': 1, 'unit': 'mg'}),
+        ('t5-either-none-holds', either, {'value': 1, 'code': 'mg'}),
+        ('t6-unknown-profile', unknown, {'value': 1})]:
+    write(case, dict(plain, meta={'profile': [url]},
+                     referenceRange=[{'low': low}]))

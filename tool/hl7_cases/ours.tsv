@@ -19,3 +19,9 @@ p4-pattern-code-extension.json	0
 p5-pattern-given-other-first.json	0	
 p6-address-equal.json	0	
 p7-address-type-differs.json	1	Patient.address[0].type: Value is 'physical' but is fixed to 'postal' in the profile http://example.org/fixed-address|4.3.0#Patient.address
+t1-simplequantity-comparator.json	2	Observation.referenceRange[0].low.comparator: Too many elements for: Observation.referenceRange[0].low.comparator. maximum allowed is 0. (from http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0) | Observation.referenceRange[0].low: Invariant violation: The comparator is not used on a SimpleQuantity (sqty-1) (from http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0)
+t2-simplequantity-plain.json	0	
+t3-either-one-holds.json	0	
+t4-either-both-hold.json	0	
+t5-either-none-holds.json	4	Observation.referenceRange[0].low: Invariant violation: If a code for the unit is present, the system SHALL also be present (qty-3) (from http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0) | Observation.referenceRange[0].low: Unable to find a match for the specified profile among choices: http://example.org/quantity-with-unit, http://hl7.org/fhir/StructureDefinition/SimpleQuantity (from http://example.org/low-either|4.3.0) | Observation.referenceRange[0].low: Invariant violation: If a code for the unit is present, the system SHALL also be present (qty-3) (from http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0) (validating against http://hl7.org/fhir/StructureDefinition/SimpleQuantity [SimpleQuantity]) | Observation.referenceRange[0].low: Invariant violation: If a code for the unit is present, the system SHALL also be present (qty-3) (from http://example.org/quantity-with-unit|4.3.0) (validating against http://example.org/quantity-with-unit [quantity-with-unit])
+t6-unknown-profile.json	1	Observation.referenceRange[0].low: Unknown profile http://example.org/no-such-quantity (from http://example.org/low-unknown|4.3.0)

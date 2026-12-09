@@ -1530,5 +1530,108 @@ void main() {
       );
       expect(errors(r), isEmpty);
     });
+
+    // A copy of Observation whose referenceRange.low names [profiles].
+    String lowProfiles(String url, List<String> profiles) {
+      final sd =
+          jsonDecode(
+                  File(
+                    'test/fixtures/r4b/StructureDefinition-Observation.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>
+            ..['url'] = url
+            ..['derivation'] = 'constraint'
+            ..['baseDefinition'] =
+                'http://hl7.org/fhir/StructureDefinition/Observation'
+            ..remove('differential');
+      final elements =
+          (sd['snapshot'] as Map<String, dynamic>)['element'] as List<dynamic>;
+      for (final e in elements.cast<Map<String, dynamic>>()) {
+        if (e['id'] == 'Observation.referenceRange.low') {
+          e['type'] = [
+            {'code': 'Quantity', 'profile': profiles},
+          ];
+        }
+      }
+      cache.see(JsonNode.resource(sd));
+      return url;
+    }
+
+    Map<String, dynamic> claiming(String url, Map<String, dynamic> low) =>
+        observation(low)
+          ..['meta'] = {
+            'profile': [url],
+          };
+
+    test('a type profile that cannot be found', () async {
+      // Validation_VAL_Unknown_Profile.
+      final url = lowProfiles('http://example.org/low-unknown', [
+        'http://example.org/no-such-quantity',
+      ]);
+      final r = await validate(claiming(url, {'value': 1}));
+      expect(
+        errors(r),
+        contains(
+          'Observation.referenceRange[0].low: Unknown profile '
+          'http://example.org/no-such-quantity (from $url|4.3.0)',
+        ),
+      );
+    });
+
+    test('several type profiles: one, all or none may hold', () async {
+      // HL7's checkChildByDefinition: one profile holds, its messages;
+      // several, Validation_VAL_Profile_MultipleMatches (a warning); none,
+      // Validation_VAL_Profile_NoMatch and each profile's errors.
+      // The base Observation already holds low to SimpleQuantity, so the
+      // second profile here is a SimpleQuantity that also needs a unit.
+      const simple = 'http://hl7.org/fhir/StructureDefinition/SimpleQuantity';
+      const withUnit = 'http://example.org/quantity-with-unit';
+      final unitSd =
+          jsonDecode(
+                  File(
+                    'test/fixtures/r4b/StructureDefinition-SimpleQuantity.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>
+            ..['url'] = withUnit
+            ..remove('differential');
+      for (final e
+          in ((unitSd['snapshot'] as Map<String, dynamic>)['element']
+                  as List<dynamic>)
+              .cast<Map<String, dynamic>>()) {
+        if (e['id'] == 'Quantity.unit') e['min'] = 1;
+      }
+      cache.see(JsonNode.resource(unitSd));
+      final url = lowProfiles('http://example.org/low-either', [
+        simple,
+        withUnit,
+      ]);
+      final one = await validate(claiming(url, {'value': 1}));
+      expect(errors(one), isEmpty);
+      final both = await validate(claiming(url, {'value': 1, 'unit': 'mg'}));
+      expect(errors(both), isEmpty);
+      expect(
+        issues(both, 'warning'),
+        contains(
+          startsWith(
+            'Observation.referenceRange[0].low: Found multiple matching '
+            'profiles among 2 choices: $withUnit, $simple',
+          ),
+        ),
+      );
+      // qty-3: a unit code needs its system, in either profile.
+      final none = await validate(
+        claiming(url, {'value': 1, 'code': 'mg'}),
+      );
+      expect(
+        errors(none),
+        contains(
+          'Observation.referenceRange[0].low: Unable to find a match for '
+          'the specified profile among choices: $withUnit, $simple '
+          '(from $url|4.3.0)',
+        ),
+      );
+    });
   });
 }
