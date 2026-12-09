@@ -682,4 +682,94 @@ void main() {
       expect(warnings(r), isNot(contains(contains('context type'))));
     });
   });
+
+  group('where an extension may be used (its context)', () {
+    // HL7's InstanceValidator.checkExtensionContext
+    // (hapifhir/org.hl7.fhir.core 89a4df6d): Extension_EXTP_Context_Wrong,
+    // "The extension {0} is not allowed to be used at this point (this
+    // element is {2}; allowed for this version = {1})". Found in
+    // codesystem-dicom-dcim.json, where HL7's validator 7.0.2 gives the same
+    // 14 errors for valueset-concept-comments on CodeSystem.concept.
+    const maiden =
+        'http://hl7.org/fhir/StructureDefinition/patient-mothersMaidenName';
+    const ownPrefix =
+        'http://hl7.org/fhir/StructureDefinition/humanname-own-prefix';
+    Map<String, dynamic> ext(String url) => {'url': url, 'valueString': 'x'};
+    List<String> contextErrors(ValidationResults r) => [
+      for (final e in errors(r))
+        if (e.contains('is not allowed to be used at this point') ||
+            e.contains('not allowed on Resource.id'))
+          e,
+    ];
+
+    test('on the resource its context names', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'extension': [ext(maiden)],
+      });
+      expect(contextErrors(r), isEmpty);
+    });
+    test('on a data type its context names, a primitive', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'name': [
+          {
+            'family': 'Dorothy',
+            '_family': {
+              'extension': [ext(ownPrefix)],
+            },
+          },
+        ],
+      });
+      expect(contextErrors(r), isEmpty);
+    });
+    test('an extension allowed on any Element', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'name': [
+          {
+            'extension': [
+              {'url': dar, 'valueCode': 'unknown'},
+            ],
+          },
+        ],
+      });
+      expect(contextErrors(r), isEmpty);
+    });
+    test('anywhere else is an error', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'name': [
+          {
+            'family': 'Dorothy',
+            'extension': [ext(maiden), ext(ownPrefix)],
+          },
+        ],
+      });
+      const first =
+          'Patient.name[0].extension[0]: The extension $maiden is not allowed '
+          'to be used at this point (this element is [HumanName, '
+          'Patient.name]; allowed for this version = e:Patient)';
+      const second =
+          'Patient.name[0].extension[1]: The extension $ownPrefix is not '
+          'allowed to be used at this point (this element is [HumanName, '
+          'Patient.name]; allowed for this version = e:HumanName.family)';
+      expect(contextErrors(r), [first, second]);
+    });
+    test('never on Resource.id', () async {
+      final r = await validate({
+        'resourceType': 'Patient',
+        'id': 'a',
+        '_id': {
+          'extension': [
+            {'url': dar, 'valueCode': 'unknown'},
+          ],
+        },
+      });
+      const message =
+          'Patient._id.extension[0]: Extensions are not allowed on '
+          "Resource.id ('$dar')";
+      expect(contextErrors(r), [message]);
+    });
+  });
 }

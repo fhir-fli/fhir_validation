@@ -832,12 +832,18 @@ class _Walker {
     }
 
     // The id and extensions of each value, checked as the primitive type's
-    // own definition gives them.
+    // own definition gives them. A FHIRPath system type (Resource.id,
+    // Element.id, Extension.url) is the FHIR primitive its
+    // structuredefinition-fhir-type extension names, as HL7's JsonParser
+    // reads it (Resource.id: `id`), else the primitive of the same name.
+    final fhirType = _fhirTypeOf(element, type);
     final typeDefinitions =
-        partners.any((p) => p is ObjectNode) ? await definitionsOf(type) : null;
+        partners.any((p) => p is ObjectNode)
+            ? await definitionsOf(fhirType)
+            : null;
     for (final p in partners) {
       if (p is ObjectNode && typeDefinitions != null) {
-        await object(p, typeDefinitions, type);
+        await object(p, typeDefinitions, fhirType);
       }
     }
   }
@@ -1401,7 +1407,7 @@ class _Walker {
     }
 
     switch (url) {
-      case 'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type':
+      case _fhirTypeUrl:
         setFirst('ElementDefinition.type');
       case _regexUrl:
         contexts.add(('element', 'ElementDefinition.type'));
@@ -2505,6 +2511,25 @@ bool _isPrimitive(String type) =>
 
 /// The FHIR primitive a type stands for: itself, or for a FHIRPath system
 /// type the FHIR primitive of the same name.
+/// The FHIR type [type] of [element] stands for: a FHIRPath system type
+/// by its structuredefinition-fhir-type extension, else [_primitiveName].
+String _fhirTypeOf(ElementNode element, String type) {
+  if (!type.startsWith(_systemTypePrefix)) return type;
+  for (final t in element.types) {
+    if (t.code != type) continue;
+    for (final extension in t.node.getChildrenByName('extension')) {
+      if (extension.getChildByName('url')?.primitiveValue == _fhirTypeUrl) {
+        final value = extension.getChildByName('value')?.primitiveValue;
+        if (value != null) return value;
+      }
+    }
+  }
+  return _primitiveName(type);
+}
+
+const _fhirTypeUrl =
+    'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type';
+
 String _primitiveName(String type) {
   if (!type.startsWith(_systemTypePrefix)) return type;
   final name = type.substring(_systemTypePrefix.length);
