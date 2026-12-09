@@ -300,6 +300,23 @@ Future<void> main(List<String> args) async {
         missing.add('$id (load failed: $e)');
       }
     }
+    // PublisherIGLoader.loadPubPack: the publishing package and the
+    // cross-version extensions package, loaded with no loader (no web
+    // paths)
+    for (final id in const [
+      'hl7.fhir.pubpack#0.2.14',
+      'hl7.fhir.xver-extensions#0.1.0',
+    ]) {
+      if (!Directory('$packagesDir/$id').existsSync()) {
+        missing.add(id);
+        continue;
+      }
+      loadPackage(
+        ctx,
+        (id: id, types: null, webRoot: null, core: false),
+        sink,
+      );
+    }
     finishLoading(ctx, shapeAsR5: core.core.startsWith('hl7.fhir.r5'));
     // HL7 converts a package of another FHIR version as it loads it
     // (ValidatorUtils.loaderForVersion); this loads it as written
@@ -339,7 +356,10 @@ Future<void> main(List<String> args) async {
           (r) =>
               r['resourceType'] == 'ImplementationGuide' &&
               RegExp(
-                r'pin-canonicals"(?:\},\{"url":"value","valueString"|,"value"):'
+                // R4: the ig-parameter extension or parameter.code; R5:
+                // parameter.code as a Coding
+                r'pin-canonicals"(?:\},\{"url":"value","valueString"|,"value"|'
+                r'\},"value"):'
                 r'"pin-(?!none)',
               ).hasMatch(jsonEncode(r)),
         );

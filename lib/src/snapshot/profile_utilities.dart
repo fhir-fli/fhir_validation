@@ -977,6 +977,7 @@ class ProfileUtilities {
           result,
         );
         await _checkGroupConstraints(derived);
+        _removeTargetProfilesForOtherVersions(derived);
         if (derived['derivation'] == 'specialization') {
           var i = 0;
           for (final e in diff) {
@@ -4144,6 +4145,108 @@ class ProfileUtilities {
       }
     }
     return false;
+  }
+
+  // HL7's removeTargetProfilesForOtherVersions, from the services module
+  // (org.hl7.fhir.services ProfileUtilities, master, read 2026-12-09; the
+  // r5 module ported here lacks it): a target profile marked for some
+  // FHIR versions only (version-specific-use, e.g. Media, R4/R4B only)
+  // stays in the differential but is left out of the snapshot for this
+  // version.
+  void _removeTargetProfilesForOtherVersions(Json derived) {
+    final version = context.version;
+    for (final ed in snapshotOf(derived)) {
+      for (final tr in ed.types) {
+        final values = tr['targetProfile'];
+        if (values is! List) continue;
+        final elements = tr['_targetProfile'] as List?;
+        final keep = <int>[
+          for (var i = 0; i < values.length; i++)
+            if (isApplicableToVersion(
+              elements != null && i < elements.length ? elements[i] : null,
+              version,
+            ))
+              i,
+        ];
+        if (keep.length == values.length) continue;
+        tr['targetProfile'] = [for (final i in keep) values[i]];
+        if (elements != null) {
+          final kept = [
+            for (final i in keep) i < elements.length ? elements[i] : null,
+          ];
+          if (kept.every((e) => e == null)) {
+            tr.remove('_targetProfile');
+          } else {
+            tr['_targetProfile'] = kept;
+          }
+        }
+      }
+    }
+  }
+
+  /// HL7's isApplicableToVersion: whether a primitive whose element is
+  /// [element] applies to FHIR [version], by its version-specific-use
+  /// extension (absent: every version; start and end inclusive, compared
+  /// at major.minor).
+  static bool isApplicableToVersion(Object? element, String? version) {
+    if (element is! Map || version == null) return true;
+    final ext = (element['extension'] as List? ?? const []).firstWhere(
+      (e) =>
+          e is Map &&
+          e['url'] ==
+              'http://hl7.org/fhir/StructureDefinition/version-specific-use',
+      orElse: () => null,
+    );
+    if (ext is! Map) return true;
+    String? part(String url) {
+      for (final e in ext['extension'] as List? ?? const []) {
+        if (e is Map && e['url'] == url) {
+          final v =
+              e.entries
+                  .where((x) => (x.key as String).startsWith('value'))
+                  .map((x) => x.value)
+                  .firstOrNull;
+          return v?.toString();
+        }
+      }
+      return null;
+    }
+
+    final start = part('startFhirVersion');
+    if (start != null &&
+        start.isNotEmpty &&
+        !_isThisOrLaterMinor(start, version)) {
+      return false;
+    }
+    final end = part('endFhirVersion');
+    if (end != null && end.isNotEmpty && !_isThisOrLaterMinor(version, end)) {
+      return false;
+    }
+    return true;
+  }
+
+  // VersionUtilities.isThisOrLater(criteria, candidate, MINOR): candidate
+  // is criteria or later, comparing major then minor (partIsThisOrLater,
+  // with x allowed)
+  static bool _isThisOrLaterMinor(String criteria, String candidate) {
+    int part(String? c, String? d) {
+      if (c == null) return d == null ? 0 : -1;
+      if (d == null) return 1;
+      if (const {'*', 'x', 'X'}.contains(c)) return -1;
+      final ci = int.tryParse(c);
+      final di = int.tryParse(d);
+      if (ci != null && di != null) return ci - di;
+      return c.compareTo(d);
+    }
+
+    List<String> parts(String v) => v.split('-').first.split('.');
+    final c = parts(criteria);
+    final d = parts(candidate);
+    for (var i = 0; i < 2; i++) {
+      final r = part(i < c.length ? c[i] : null, i < d.length ? d[i] : null);
+      if (r != 0) return r < 0;
+    }
+    return true;
   }
 
   void _checkTypeOk(Json dest, String ft, Json sd, String fieldName) {
