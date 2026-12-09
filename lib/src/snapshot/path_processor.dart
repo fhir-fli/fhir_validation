@@ -5,6 +5,7 @@
 // tool/snapshot_cases against HL7's snapshot-generation suite (240 tests)
 // and against the snapshots HL7 publishes.
 import 'package:fhir_validation/src/snapshot/ed.dart';
+import 'package:fhir_validation/src/snapshot/messages.dart';
 import 'package:fhir_validation/src/snapshot/profile_utilities.dart';
 import 'package:fhir_validation/src/snapshot/type_profile_root_merger.dart';
 
@@ -283,7 +284,18 @@ class ProfilePathProcessor {
       }
       first = false;
     }
+    checkAllElementsOK();
     return res;
+  }
+
+  /// HL7's checkAllElementsOK: a min with no value (only an extension, in
+  /// JSON `_min` without `min`) cannot be processed.
+  void checkAllElementsOK() {
+    for (final e in result) {
+      if (e.containsKey('_min') && e['min'] == null) {
+        throw DefinitionException(formatMessage('NULL_MIN'));
+      }
+    }
   }
 
   /// HL7's processSimplePath.
@@ -346,16 +358,32 @@ class ProfilePathProcessor {
         !(pu.isSlicedToOneOnly(diffMatches[0]) ||
             pu.isTypeSlicing(diffMatches[0]))) {
       throw DefinitionException(
-        'Attempt to a slice an element that does not repeat: '
-        '${currentBase.path}/${currentBase.path} from ${cursors.contextName} '
-        'in ${diffMatches[0].id}, slice ${pu.sliceNames(diffMatches)}',
+        formatMessage(
+          'ATTEMPT_TO_A_SLICE_AN_ELEMENT_THAT_DOES_NOT_REPEAT__FROM__IN_',
+          [
+            currentBase.path,
+            currentBase.path,
+            cursors.contextName,
+            diffMatches[0].id,
+            pu.sliceNames(diffMatches),
+          ],
+        ),
       );
     }
     if (!diffMatches[0].hasSlicing && !pu.isExtension(currentBase)) {
       throw DefinitionException(
-        'Differential does not have a slice: ${currentBase.path}/ '
-        '(b:${cursors.baseCursor} of $baseLimit / '
-        '${cursors.diffCursor}/$diffLimit) in profile $url',
+        formatMessage(
+          'DIFFERENTIAL_DOES_NOT_HAVE_A_SLICE__B_OF_____IN_PROFILE_',
+          [
+            currentBase.path,
+            cursors.baseCursor,
+            baseLimit,
+            cursors.diffCursor,
+            diffLimit,
+            url,
+            currentBasePath,
+          ],
+        ),
       );
     }
     var start = 0;
@@ -386,7 +414,7 @@ class ProfilePathProcessor {
       ).processPaths(ncursors, null);
       if (e == null) {
         throw DefinitionException(
-          'Did not find single slice: ${diffMatches[0].path}',
+          formatMessage('DID_NOT_FIND_SINGLE_SLICE_', [diffMatches[0].path]),
         );
       }
       e.slicing = diffMatches[0].slicing;
@@ -418,15 +446,22 @@ class ProfilePathProcessor {
             )) {
               pu.addMessage(
                 diffMatches[0].path,
-                'Attempt to change slicing at ${diffMatches[0].id} '
-                'to ${diffMatches[i].id}',
+                formatMessage('ATTEMPT_TO_CHANGE_SLICING', [
+                  diffMatches[0].id,
+                  slicingSummary(diffMatches[0].slicing),
+                  diffMatches[i].id,
+                  slicingSummary(diffMatches[i].slicing),
+                ]),
                 SnapshotSeverity.error,
               );
             } else {
               pu.addMessage(
                 diffMatches[0].path,
-                'Slicing at ${diffMatches[0].id} restated redundantly '
-                'at ${diffMatches[i].id}',
+                formatMessage('SLICING_RESTATED_REDUNDANTLY', [
+                  diffMatches[0].id,
+                  slicingSummary(diffMatches[0].slicing),
+                  diffMatches[i].id,
+                ]),
                 SnapshotSeverity.information,
               );
             }
@@ -435,7 +470,7 @@ class ProfilePathProcessor {
       }
       if (cursors.resultPathBase != null &&
           !outcome.path.startsWith(cursors.resultPathBase!)) {
-        throw DefinitionException('Adding wrong path');
+        throw DefinitionException(formatMessage('ADDING_WRONG_PATH'));
       }
       addToResult(outcome);
       slicerElement = setPath(outcome, currentBasePath);
@@ -472,7 +507,7 @@ class ProfilePathProcessor {
         if (!outcome.hasContentReference &&
             !outcome.hasType &&
             outcome.path.contains('.')) {
-          throw DefinitionException('Not done yet');
+          throw DefinitionException(formatMessage('NOT_DONE_YET'));
         }
         if (pu.hasInnerDiffMatches(
           differential,
@@ -491,8 +526,9 @@ class ProfilePathProcessor {
               );
             }
             throw DefinitionException(
-              'This situation is not yet handled (constrain slicing to 1..1 '
-              'and fix base slice for inline structure) '
+              'This situation is not yet handled (constrain slicing to 1..1 and fix '
+              'base slice for inline structure - please report issue to '
+              'grahame@fhir.org along with a test case that reproduces this error '
               '(@ $currentBasePath | ${currentBase.path})',
             );
           }
@@ -642,8 +678,10 @@ class ProfilePathProcessor {
       if (esd != null) {
         pu.addMessage(
           diffPath(slice),
-          'The extension slice ${slice.id} is not in the extension '
-          '${pu.versionedUrl(esd)}',
+          formatMessage('SNAPSHOT_EXTENSION_SLICE_NOT_IN_EXTENSION', [
+            slice.id,
+            pu.versionedUrl(esd),
+          ]),
           SnapshotSeverity.error,
         );
       }
@@ -654,9 +692,11 @@ class ProfilePathProcessor {
     pu.addMessage(
       diffPath(slice),
       slicerSlice != null
-          ? 'The extension slice ${slice.id} is defined on the slicer '
-              '$slicerSlice'
-          : 'The extension slice $named does not identify its extension',
+          ? formatMessage('SNAPSHOT_EXTENSION_SLICE_ON_SLICER', [
+            slice.id,
+            slicerSlice,
+          ])
+          : formatMessage('SNAPSHOT_EXTENSION_SLICE_UNIDENTIFIED', [named]),
       SnapshotSeverity.error,
     );
   }
@@ -698,6 +738,12 @@ class ProfilePathProcessor {
   /// HL7's diffPath.
   String diffPath(Json ed) =>
       'StructureDefinition.differential.element[${differential.indexOf(ed)}]';
+
+  /// HL7's slicingSummary: the slicing's toString. HL7's slicing has no
+  /// toString of its own, so its messages print the Java object's identity
+  /// (ElementDefinition\$ElementDefinitionSlicingComponent@hash); this
+  /// prints the slicing as ProfileUtilities.summarizeSlicing does.
+  String slicingSummary(Json? s) => s == null ? 'null' : pu.summarizeSlicing(s);
 
   /// HL7's slicingMatches.
   bool slicingMatches(Json s1, Json s2) {
@@ -760,7 +806,10 @@ class ProfilePathProcessor {
       final t2 = path.substring(path.lastIndexOf('.') + 1);
       if (t1 != t2) {
         throw DefinitionException(
-          'The path ${path.replaceAll(t2, t1)} must match $path',
+          formatMessage('ED_PATH_WRONG_TYPE_MATCH', [
+            path.replaceAll(t2, t1),
+            path,
+          ]),
         );
       }
     }
@@ -768,29 +817,37 @@ class ProfilePathProcessor {
     final s0 = diffMatches[0].slicing;
     if (s0?['ordered'] == true) {
       throw DefinitionException(
-        'Error at path $currentBasePath in $url: Type slicing with '
-        'slicing.ordered = true',
+        formatMessage(
+          'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGORDERED__TRUE',
+          [currentBasePath, url],
+        ),
       );
     }
     final disc = s0?['discriminator'] as List<dynamic>?;
     if (disc != null && disc.isNotEmpty) {
       if (disc.length != 1) {
         throw DefinitionException(
-          'Error at path $currentBasePath in $url: Type slicing with '
-          'slicing.discriminator.count() > 1',
+          formatMessage(
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORCOUNT__1',
+            [currentBasePath, url],
+          ),
         );
       }
       final d = disc.first as Json;
       if (d['type'] != 'type') {
         throw DefinitionException(
-          'Error at path $currentBasePath in $url: Type slicing with '
-          'slicing.discriminator.type != type',
+          formatMessage(
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORTYPE__TYPE',
+            [currentBasePath, url],
+          ),
         );
       }
       if (d['path'] != r'$this') {
         throw DefinitionException(
-          'Error at path $currentBasePath in $url: Type slicing with '
-          r'slicing.discriminator.path != $this',
+          formatMessage(
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORPATH__THIS',
+            [currentBasePath, url],
+          ),
         );
       }
     }
@@ -808,8 +865,11 @@ class ProfilePathProcessor {
             ts.defn.sliceName = tn;
           } else {
             throw DefinitionException(
-              'Error at path $where: slice name must be $tn but is '
-              '${ts.defn.sliceName}',
+              formatMessage('ERROR_AT_PATH__SLICE_NAME_MUST_BE__BUT_IS_', [
+                where,
+                tn,
+                ts.defn.sliceName,
+              ]),
             );
           }
         }
@@ -817,13 +877,18 @@ class ProfilePathProcessor {
           ts.defn.typeList.add({'code': ts.type});
         } else if (ts.defn.types.length > 1) {
           throw DefinitionException(
-            'Error at path $where: slice for type $tn has more than one '
-            'type (${ts.defn.typeSummary})',
+            formatMessage(
+              'ERROR_AT_PATH__SLICE_FOR_TYPE__HAS_MORE_THAN_ONE_TYPE_',
+              [where, tn, ts.defn.typeSummary],
+            ),
           );
         } else if (ts.defn.types[0].code != ts.type) {
           throw DefinitionException(
-            'Error at path $where: slice for type $tn has wrong type '
-            '(${ts.defn.typeSummary})',
+            formatMessage('ERROR_AT_PATH__SLICE_FOR_TYPE__HAS_WRONG_TYPE_', [
+              where,
+              tn,
+              ts.defn.typeSummary,
+            ]),
           );
         }
       }
@@ -843,7 +908,9 @@ class ProfilePathProcessor {
       slicing: PathSlicingParams(true),
     ).processPaths(ncursors, null);
     if (elementDefinition == null) {
-      throw DefinitionException('Did not find type root: $path');
+      throw DefinitionException(
+        formatMessage('DID_NOT_FIND_TYPE_ROOT_', [path]),
+      );
     }
     // type slicing is always closed; the differential might call it open,
     // but that just means it's not constraining the slices it doesn't
@@ -857,10 +924,10 @@ class ProfilePathProcessor {
       if (diffMatches[i].min > 0) {
         if (diffMatches.length > i + 1) {
           throw DefinitionException(
-            'Invalid slicing: there is more than one type slice at '
-            '${diffMatches[i].path}, but one of them '
-            '(${diffMatches[i].sliceName}) has min = 1, so the other slices '
-            'cannot exist',
+            formatMessage(
+              'INVALID_SLICING__THERE_IS_MORE_THAN_ONE_TYPE_SLICE_AT__BUT_ONE_OF_THEM__HAS_MIN__1_SO_THE_OTHER_SLICES_CANNOT_EXIST',
+              [diffMatches[i].path, diffMatches[i].sliceName],
+            ),
           );
         }
         elementDefinition.min = 1;
@@ -948,8 +1015,12 @@ class ProfilePathProcessor {
     if (first > -1) {
       pu.addMessage(
         'StructureDefinition.differential.element[$first]',
-        '$path has children (${differential[first].path}) and multiple '
-            'types (${pu.typeCode(outcome.types)}) in profile $profileName',
+        formatMessage('_HAS_CHILDREN__AND_MULTIPLE_TYPES__IN_PROFILE_', [
+          path,
+          differential[first].path,
+          pu.typeCode(outcome.types),
+          profileName,
+        ]),
         SnapshotSeverity.error,
       );
     }
@@ -1005,8 +1076,12 @@ class ProfilePathProcessor {
         d0.types[0].workingCode == 'Reference' &&
         !await pu.isValidType(d0.types[0], currentBase)) {
       throw DefinitionException(
-        'The profile $url has an illegal type constraint at ${d0.path}: '
-        '${d0.types[0].code} is not one of ${currentBase.typeSummary}',
+        formatMessage('VALIDATION_VAL_ILLEGAL_TYPE_CONSTRAINT', [
+          url,
+          d0.path,
+          typeRefString(d0.types[0]),
+          currentBase.typeSummary,
+        ]),
       );
     }
     final id = d0.id ?? '';
@@ -1047,16 +1122,22 @@ class ProfilePathProcessor {
               profileElement,
             )) {
           throw DefinitionException(
-            'The profile ${firstTypeSd['url']} at ${d0.path} has type '
-            '${firstTypeSd['type']}, which is not the type of '
-            '$firstTypeProfile (${d0.types[0].workingCode})',
+            formatMessage('VALIDATION_VAL_PROFILE_WRONGTYPE2', [
+              firstTypeSd['url'],
+              d0.path,
+              firstTypeSd['type'],
+              firstTypeProfile,
+              d0.types[0].workingCode,
+            ]),
           );
         }
         if (pu.isGenerating(firstTypeSd)) {
           if (snapshotOf(firstTypeSd).isEmpty) {
             throw DefinitionException(
-              'Attempt to use a snapshot on profile ${firstTypeSd['url']} '
-              'as Source for first element before it is generated',
+              formatMessage(
+                'ATTEMPT_TO_USE_A_SNAPSHOT_ON_PROFILE__AS__BEFORE_IT_IS_GENERATED',
+                [firstTypeSd['url'], 'Source for first element'],
+              ),
             );
           }
         } else if (!hasSnapshot(firstTypeSd)) {
@@ -1076,15 +1157,20 @@ class ProfilePathProcessor {
               (currentBase.typeSummary == 'Extension' ||
                   currentBase.typeSummary == 'Resource')) {
             throw DefinitionException(
-              'Unable to find element $profileElement in $firstTypeProfile',
+              formatMessage('UNABLE_TO_FIND_ELEMENT__IN_', [
+                profileElement,
+                firstTypeProfile,
+              ]),
             );
           }
         } else {
           final snap = snapshotOf(firstTypeSd);
           if (snap.isEmpty) {
             throw DefinitionException(
-              'Snapshot for ${pu.versionedUrl(firstTypeSd)} is empty '
-              '(Source for first element)',
+              formatMessage('SNAPSHOT_IS_EMPTY', [
+                pu.versionedUrl(firstTypeSd),
+                'Source for first element',
+              ]),
             );
           }
           final s0 = deepCopy(snap[0]);
@@ -1200,7 +1286,7 @@ class ProfilePathProcessor {
     if (cursors.resultPathBase == null) {
       cursors.resultPathBase = outcome.path;
     } else if (!outcome.path.startsWith(cursors.resultPathBase!)) {
-      throw DefinitionException('Adding wrong path');
+      throw DefinitionException(formatMessage('ADDING_WRONG_PATH'));
     }
     addToResult(outcome);
     cursors
@@ -1248,7 +1334,9 @@ class ProfilePathProcessor {
           );
           if (target == null) {
             throw DefinitionException(
-              'Unable to resolve reference to ${outcome.contentReference}',
+              formatMessage('UNABLE_TO_RESOLVE_REFERENCE_TO_', [
+                outcome.contentReference,
+              ]),
             );
           }
           pu.replaceFromContentReference(outcome, target.element);
@@ -1305,9 +1393,15 @@ class ProfilePathProcessor {
           }
           if (dt == null) {
             throw DefinitionException(
-              '${d0.path} has children (${differential[cursors.diffCursor].path}) '
-              'for type ${pu.typeCode(outcome.types)} in profile $profileName, '
-              "but can't find type",
+              formatMessage(
+                '_HAS_CHILDREN__FOR_TYPE__IN_PROFILE__BUT_CANT_FIND_TYPE',
+                [
+                  d0.path,
+                  differential[cursors.diffCursor].path,
+                  pu.typeCode(outcome.types),
+                  profileName,
+                ],
+              ),
             );
           }
           cursors.contextName = dt['url'] as String?;
@@ -1598,7 +1692,10 @@ class ProfilePathProcessor {
       cursors.resultPathBase = outcome.path;
     } else if (!outcome.path.startsWith(cursors.resultPathBase!)) {
       throw DefinitionException(
-        'Adding wrong path: ${outcome.path} vs ${cursors.resultPathBase}',
+        formatMessage('ADDING_WRONG_PATH__OUTCOMEGETPATH___RESULTPATHBASE__', [
+          outcome.path,
+          cursors.resultPathBase,
+        ]),
       );
     }
     addToResult(outcome);
@@ -1639,9 +1736,11 @@ class ProfilePathProcessor {
       } else {
         if (outcome.types.isEmpty && !outcome.hasContentReference) {
           throw DefinitionException(
-            '$currentBasePath has no children '
-            '(${differential[cursors.diffCursor].path}) and no types in '
-            'profile $profileName',
+            formatMessage('_HAS_NO_CHILDREN__AND_NO_TYPES_IN_PROFILE_', [
+              currentBasePath,
+              differential[cursors.diffCursor].path,
+              profileName,
+            ]),
           );
         }
         if (!pu.pathStartsWith(
@@ -1672,7 +1771,9 @@ class ProfilePathProcessor {
           );
           if (tgt == null) {
             throw DefinitionException(
-              'Unable to resolve reference to ${outcome.contentReference}',
+              formatMessage('UNABLE_TO_RESOLVE_REFERENCE_TO_', [
+                outcome.contentReference,
+              ]),
             );
           }
           pu.replaceFromContentReference(outcome, tgt.element);
@@ -1753,7 +1854,10 @@ class ProfilePathProcessor {
                   );
           if (dt == null) {
             throw DefinitionException(
-              'Unknown type ${outcome.types[0].code} at $currentBasePath',
+              formatMessage('UNKNOWN_TYPE__AT_', [
+                typeRefString(outcome.types[0]),
+                currentBasePath,
+              ]),
             );
           }
           cursors.contextName = dt['url'] as String?;
@@ -1846,9 +1950,15 @@ class ProfilePathProcessor {
           bSlice.containsKey('ordered') &&
           !pu.orderMatches(dSlice['ordered'], bSlice['ordered'])) {
         throw DefinitionException(
-          'Slicing rules on differential (${pu.summarizeSlicing(dSlice)}) do '
-          'not match those on base (${pu.summarizeSlicing(bSlice)}) - order @ '
-          '$path (${cursors.contextName})',
+          formatMessage(
+            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___ORDER___',
+            [
+              pu.summarizeSlicing(dSlice),
+              pu.summarizeSlicing(bSlice),
+              path,
+              cursors.contextName,
+            ],
+          ),
         );
       }
       if (!pu.discriminatorMatches(
@@ -1856,9 +1966,15 @@ class ProfilePathProcessor {
         bSlice['discriminator'] as List<dynamic>?,
       )) {
         throw DefinitionException(
-          'Slicing rules on differential (${pu.summarizeSlicing(dSlice)}) do '
-          'not match those on base (${pu.summarizeSlicing(bSlice)}) - '
-          'discriminator @ $path ($url)',
+          formatMessage(
+            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___DISCIMINATOR___',
+            [
+              pu.summarizeSlicing(dSlice),
+              pu.summarizeSlicing(bSlice),
+              path,
+              url,
+            ],
+          ),
         );
       }
       if (!currentBase.path.endsWith('[x]') &&
@@ -1867,9 +1983,15 @@ class ProfilePathProcessor {
             bSlice['rules'] as String?,
           )) {
         throw DefinitionException(
-          'Slicing rules on differential (${pu.summarizeSlicing(dSlice)}) do '
-          'not match those on base (${pu.summarizeSlicing(bSlice)}) - rule @ '
-          '$path (${cursors.contextName})',
+          formatMessage(
+            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___RULE___',
+            [
+              pu.summarizeSlicing(dSlice),
+              pu.summarizeSlicing(bSlice),
+              path,
+              cursors.contextName,
+            ],
+          ),
         );
       }
     }
@@ -1940,16 +2062,19 @@ class ProfilePathProcessor {
         final b = cursors.base[cursors.baseCursor];
         if (b.types.length != 1) {
           throw DefinitionException(
-            'Differential walks into $currentBasePath, but the base does not, '
-            'and there is not a single fixed type. The type is '
-            '${b.typeSummary}. This is not handled yet',
+            formatMessage(
+              'DIFFERENTIAL_WALKS_INTO____BUT_THE_BASE_DOES_NOT_AND_THERE_IS_NOT_A_SINGLE_FIXED_TYPE_THE_TYPE_IS__THIS_IS_NOT_HANDLED_YET',
+              [currentBasePath, edString(d0), b.typeSummary],
+            ),
           );
         }
         final dt = await pu.getProfileForDataType(b.types[0], webUrl, derived);
         if (dt == null) {
           throw DefinitionException(
-            'Unknown type ${outcome.types.isEmpty ? '' : outcome.types[0].code}'
-            ' at ${d0.path}',
+            formatMessage('UNKNOWN_TYPE__AT_', [
+              outcome.types.isEmpty ? null : typeRefString(outcome.types[0]),
+              d0.path,
+            ]),
           );
         }
         cursors.contextName = dt['url'] as String?;
@@ -2036,7 +2161,7 @@ class ProfilePathProcessor {
         ..slicing = null;
       pu.markExtensions(outcome, false, sourceStructureDefinition);
       if (!outcome.path.startsWith(cursors.resultPathBase ?? '')) {
-        throw DefinitionException('Adding wrong path');
+        throw DefinitionException(formatMessage('ADDING_WRONG_PATH'));
       }
       if (diffpos < diffMatches.length &&
           diffMatches[diffpos].hasSliceName &&
@@ -2087,7 +2212,7 @@ class ProfilePathProcessor {
             contextPathSource,
           );
           if (!outcome.path.startsWith(cursors.resultPathBase ?? '')) {
-            throw DefinitionException('Adding wrong path');
+            throw DefinitionException(formatMessage('ADDING_WRONG_PATH'));
           }
           pu.markExtensions(outcome, false, sourceStructureDefinition);
           addToResult(outcome);
@@ -2113,8 +2238,10 @@ class ProfilePathProcessor {
         diffpos < diffMatches.length &&
         !currentBase.path.endsWith('[x]')) {
       throw DefinitionException(
-        'The base snapshot marks a slicing as closed, but the differential '
-        'tries to extend it in $profileName at $path ($currentBasePath)',
+        formatMessage(
+          'THE_BASE_SNAPSHOT_MARKS_A_SLICING_AS_CLOSED_BUT_THE_DIFFERENTIAL_TRIES_TO_EXTEND_IT_IN__AT__',
+          [profileName, path, currentBasePath],
+        ),
       );
     }
     if (diffpos != diffMatches.length) {
@@ -2123,7 +2250,7 @@ class ProfilePathProcessor {
         for (final baseItem in baseMatches) {
           if (baseItem.sliceName == diffItem.sliceName) {
             throw DefinitionException(
-              'Named items are out of order in the slice',
+              formatMessage('NAMED_ITEMS_ARE_OUT_OF_ORDER_IN_THE_SLICE'),
             );
           }
         }
@@ -2193,7 +2320,7 @@ class ProfilePathProcessor {
       ..slicing = null
       ..min = 0;
     if (!outcome.path.startsWith(cursors.resultPathBase ?? '')) {
-      throw DefinitionException('Adding wrong path');
+      throw DefinitionException(formatMessage('ADDING_WRONG_PATH'));
     }
     pu.markExtensions(outcome, false, sourceStructureDefinition);
     addToResult(outcome);
@@ -2261,9 +2388,12 @@ class ProfilePathProcessor {
         for (final t in outcome.types) {
           if (t.code != 'Reference') {
             throw DefinitionException(
-              '${diffItem.path} has children '
-              '(${differential[cursors.diffCursor].path}) and multiple types '
-              '(${pu.typeCode(outcome.types)}) in profile $profileName',
+              formatMessage('_HAS_CHILDREN__AND_MULTIPLE_TYPES__IN_PROFILE_', [
+                diffItem.path,
+                differential[cursors.diffCursor].path,
+                pu.typeCode(outcome.types),
+                profileName,
+              ]),
             );
           }
         }
@@ -2351,10 +2481,15 @@ class ProfilePathProcessor {
         );
         if (dt == null) {
           throw DefinitionException(
-            '${diffItem.path} has children '
-            '(${differential[cursors.diffCursor].path}) for type '
-            '${pu.typeCode(outcome.types)} in profile $profileName, but '
-            "can't find type",
+            formatMessage(
+              '_HAS_CHILDREN__FOR_TYPE__IN_PROFILE__BUT_CANT_FIND_TYPE',
+              [
+                diffItem.path,
+                differential[cursors.diffCursor].path,
+                pu.typeCode(outcome.types),
+                profileName,
+              ],
+            ),
           );
         }
         cursors.contextName = dt['url'] as String?;
@@ -2571,17 +2706,37 @@ class ProfilePathProcessor {
     final s0 = diffMatches[0].slicing;
     if (s0?['ordered'] == true) {
       throw DefinitionException(
-        'Error at path $currentBasePath in $url: Type slicing with '
-        'slicing.ordered = true',
+        formatMessage(
+          'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGORDERED__TRUE',
+          [currentBasePath, url],
+        ),
       );
     }
     final disc = s0?['discriminator'] as List<dynamic>?;
     if (disc != null && disc.isNotEmpty) {
-      final d = disc.first as Json;
-      if (disc.length != 1 || d['type'] != 'type' || d['path'] != r'$this') {
+      if (disc.length != 1) {
         throw DefinitionException(
-          'Error at path $currentBasePath in $url: Type slicing must have '
-          r'one discriminator, of type type at $this',
+          formatMessage(
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORCOUNT__1',
+            [currentBasePath, url],
+          ),
+        );
+      }
+      final d = disc.first as Json;
+      if (d['type'] != 'type') {
+        throw DefinitionException(
+          formatMessage(
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORTYPE__TYPE',
+            [currentBasePath, url],
+          ),
+        );
+      }
+      if (d['path'] != r'$this') {
+        throw DefinitionException(
+          formatMessage(
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORPATH__THIS',
+            [currentBasePath, url],
+          ),
         );
       }
     }
@@ -2596,21 +2751,29 @@ class ProfilePathProcessor {
           ts.defn.sliceName = tn;
         } else if (ts.defn.sliceName != tn) {
           throw DefinitionException(
-            'Error at path $where: slice name must be $tn but is '
-            '${ts.defn.sliceName}',
+            formatMessage('ERROR_AT_PATH__SLICE_NAME_MUST_BE__BUT_IS_', [
+              where,
+              tn,
+              ts.defn.sliceName,
+            ]),
           );
         }
         if (!ts.defn.hasType) {
           ts.defn.typeList.add({'code': ts.type});
         } else if (ts.defn.types.length > 1) {
           throw DefinitionException(
-            'Error at path $where: slice for type $tn has more than one '
-            'type (${ts.defn.typeSummary})',
+            formatMessage(
+              'ERROR_AT_PATH__SLICE_FOR_TYPE__HAS_MORE_THAN_ONE_TYPE_',
+              [where, tn, ts.defn.typeSummary],
+            ),
           );
         } else if (ts.defn.types[0].code != ts.type) {
           throw DefinitionException(
-            'Error at path $where: slice for type $tn has wrong type '
-            '(${ts.defn.typeSummary})',
+            formatMessage('ERROR_AT_PATH__SLICE_FOR_TYPE__HAS_WRONG_TYPE_', [
+              where,
+              tn,
+              ts.defn.typeSummary,
+            ]),
           );
         }
       }
@@ -2633,7 +2796,7 @@ class ProfilePathProcessor {
     );
     if (e == null) {
       throw DefinitionException(
-        'Did not find type root: ${diffMatches[0].path}',
+        formatMessage('DID_NOT_FIND_TYPE_ROOT_', [diffMatches[0].path]),
       );
     }
     // type slicing is always closed
@@ -2654,10 +2817,10 @@ class ProfilePathProcessor {
       if (diffMatches[i].min > 0) {
         if (diffMatches.length > i + 1) {
           throw DefinitionException(
-            'Invalid slicing: there is more than one type slice at '
-            '${diffMatches[i].path}, but one of them '
-            '(${diffMatches[i].sliceName}) has min = 1, so the other slices '
-            'cannot exist',
+            formatMessage(
+              'INVALID_SLICING__THERE_IS_MORE_THAN_ONE_TYPE_SLICE_AT__BUT_ONE_OF_THEM__HAS_MIN__1_SO_THE_OTHER_SLICES_CANNOT_EXIST',
+              [diffMatches[i].path, diffMatches[i].sliceName],
+            ),
           );
         }
         fixedType = type;
@@ -2788,7 +2951,7 @@ class ProfilePathProcessor {
       if (cursors.resultPathBase == null) {
         cursors.resultPathBase = outcome.path;
       } else if (!outcome.path.startsWith(cursors.resultPathBase!)) {
-        throw DefinitionException('Adding wrong path');
+        throw DefinitionException(formatMessage('ADDING_WRONG_PATH'));
       }
       addToResult(outcome);
       if (baseHasChildren(cursors.base, currentBase)) {
@@ -2871,8 +3034,11 @@ class ProfilePathProcessor {
         );
         if (!outcome.path.startsWith(cursors.resultPathBase ?? '')) {
           throw DefinitionException(
-            'Adding wrong path in profile $profileName: ${outcome.path} vs '
-            '${cursors.resultPathBase}',
+            formatMessage('ADDING_WRONG_PATH_IN_PROFILE___VS_', [
+              profileName,
+              outcome.path,
+              cursors.resultPathBase,
+            ]),
           );
         }
         pu.markExtensions(outcome, false, sourceStructureDefinition);

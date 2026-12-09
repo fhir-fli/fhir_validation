@@ -3,6 +3,7 @@
 // 0d7ce714): puts a differential's elements in the order of the base's
 // snapshot.
 import 'package:fhir_validation/src/snapshot/ed.dart';
+import 'package:fhir_validation/src/snapshot/messages.dart';
 import 'package:fhir_validation/src/snapshot/profile_utilities.dart';
 
 const _maxRecursionLimit = 10;
@@ -159,7 +160,8 @@ extension SortDifferential on ProfileUtilities {
     if (diffList.length != newDiff.length) {
       errors.add(
         'The diff list size changed when sorting - was ${diffList.length} is '
-        'now ${newDiff.length}',
+        'now ${newDiff.length} [${diffList.map(edString).join(', ')}]/'
+        '[${newDiff.map(edString).join(', ')}]',
       );
     } else {
       for (var i = 0; i < diffList.length; i++) {
@@ -265,8 +267,9 @@ extension SortDifferential on ProfileUtilities {
           st[0].hasProfile) {
         if (st[0].profiles.length > 1) {
           throw DefinitionException(
-            'Unhandled situation: resource is profiled to more than one '
-            'option - cannot sort profile',
+            formatMessage(
+              'UNHANDLED_SITUATION_RESOURCE_IS_PROFILED_TO_MORE_THAN_ONE_OPTION__CANNOT_SORT_PROFILE',
+            ),
           );
         }
         var profile = await findProfile(st[0].profiles[0]);
@@ -309,8 +312,10 @@ extension SortDifferential on ProfileUtilities {
       final profile = await findProfile(_sdNs(et[0].workingCode));
       if (profile == null) {
         throw DefinitionException(
-          'Unable to resolve profile ${_sdNs(et[0].workingCode)} in element '
-          '${ed.path}',
+          formatMessage('UNABLE_TO_RESOLVE_PROFILE__IN_ELEMENT_', [
+            _sdNs(et[0].workingCode),
+            ed.path,
+          ]),
         );
       }
       return _Comparer(
@@ -325,8 +330,10 @@ extension SortDifferential on ProfileUtilities {
       final profile = await findProfile(_sdNs(st[0].workingCode));
       if (profile == null) {
         throw DefinitionException(
-          'Unable to resolve profile ${_sdNs(et[0].workingCode)} in element '
-          '${ed.path}',
+          formatMessage('UNABLE_TO_RESOLVE_PROFILE__IN_ELEMENT_', [
+            _sdNs(et[0].workingCode),
+            ed.path,
+          ]),
         );
       }
       return _Comparer(
@@ -344,7 +351,9 @@ extension SortDifferential on ProfileUtilities {
       if (isPrimitive(uncapitalize(p))) p = uncapitalize(p);
       final sd = await findProfile(_sdNs(p));
       if (sd == null) {
-        throw DefinitionException('Unable to find profile $p at ${ed.id}');
+        throw DefinitionException(
+          formatMessage('UNABLE_TO_FIND_PROFILE__AT_', [p, ed.id]),
+        );
       }
       return _Comparer(
         sd,
@@ -358,9 +367,10 @@ extension SortDifferential on ProfileUtilities {
       for (final t in st) {
         if (t.workingCode != 'Reference') {
           throw DefinitionException(
-            "Can't have children on an element with a polymorphic type - you "
-            'must slice and constrain the types first (sortElements: '
-            '${ed.path}:${typeCode(et)})',
+            formatMessage(
+              'CANT_HAVE_CHILDREN_ON_AN_ELEMENT_WITH_A_POLYMORPHIC_TYPE__YOU_MUST_SLICE_AND_CONSTRAIN_THE_TYPES_FIRST_SORTELEMENTS_',
+              [ed.path, typeCode(et)],
+            ),
           );
         }
       }
@@ -377,7 +387,10 @@ extension SortDifferential on ProfileUtilities {
       for (final t in et) {
         if (t.workingCode != 'Reference') {
           throw DefinitionException(
-            'Not handled yet (sortElements: ${ed.path}:${typeCode(et)})',
+            formatMessage('NOT_HANDLED_YET_SORTELEMENTS_', [
+              ed.path,
+              typeCode(et),
+            ]),
           );
         }
       }
@@ -394,8 +407,10 @@ extension SortDifferential on ProfileUtilities {
     final profile = await findProfile(_sdNs('Element'));
     if (profile == null) {
       throw DefinitionException(
-        'Unable to resolve profile ${_sdNs(et[0].workingCode)} in element '
-        '${ed.path}',
+        formatMessage('UNABLE_TO_RESOLVE_PROFILE__IN_ELEMENT_', [
+          _sdNs(et[0].workingCode),
+          ed.path,
+        ]),
       );
     }
     return _Comparer(

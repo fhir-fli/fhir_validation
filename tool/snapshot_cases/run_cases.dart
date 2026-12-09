@@ -15,7 +15,8 @@
 //   hl7.terminology.r5, CodeSystem/ValueSet/StructureDefinition from
 //   hl7.fhir.uv.extensions.r5#5.2.0 (Constants.EXTENSIONS_WORKING_VERSION),
 //   then hl7.fhir.uv.sdc (setUp) and the StructureDefinitions of
-//   hl7.fhir.xver-extensions#0.1.0 (testGen);
+//   hl7.fhir.xver-extensions#0.1.0 (testGen), each resource fixed as
+//   HL7's loader fixes it (PackageHackerR5);
 // - web paths as TestPackageLoader makes them: core pages at the core's
 //   web location (patient.html, structuredefinition-x.html), other
 //   packages' pages at their canonical (StructureDefinition-x.html); none
@@ -33,6 +34,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart';
 import 'package:fhir_r5_validation/fhir_r5_validation.dart' show r5Validation;
 import 'package:fhir_validation/src/snapshot/ed.dart';
+import 'package:fhir_validation/src/snapshot/package_hacker.dart';
 import 'package:fhir_validation/src/snapshot/profile_utilities.dart';
 import 'package:fhir_validation/src/snapshot/sort_differential.dart';
 
@@ -223,6 +225,26 @@ String? _resourcePath(_Pkg p, Json r) {
   return _pathUrl(root, page);
 }
 
+/// The package each loaded resource came from.
+final Expando<String> _packageOf = Expando();
+
+/// Once every package is in: each resource as HL7's R5 parser reads it
+/// ([_asR5]; for the R4 SDC package HL7 converts R4 to R5 on load, which
+/// this does not port beyond leaving out what R5 does not define), then
+/// the fixes HL7 applies to everything loaded from a package
+/// (PackageHackerR5).
+void _finishLoading(_Context ctx) {
+  for (final list in ctx._byUrl.values) {
+    for (final r in list) {
+      final shaped = _asR5(ctx, r);
+      r
+        ..clear()
+        ..addAll(shaped);
+      fixPackageResource(r, _packageOf[r] ?? '');
+    }
+  }
+}
+
 void _loadPackage(_Context ctx, _Pkg p, IOSink log) {
   final dir = Directory('$_packages/${p.id}/package');
   if (!dir.existsSync()) {
@@ -243,6 +265,7 @@ void _loadPackage(_Context ctx, _Pkg p, IOSink log) {
     final type = r['resourceType'];
     if (type is! String || !_canonicalTypes.contains(type)) continue;
     if (p.types != null && !p.types!.contains(type)) continue;
+    _packageOf[r] = p.id.split('#').first;
     ctx.cache(r, webPath: _resourcePath(p, r));
     n++;
   }
@@ -297,6 +320,101 @@ List<_Test> _parseManifest(String xml) {
 
 Json _read(String path) =>
     jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
+
+/// [json], a resource, as HL7's R5 parser reads it: a property R5 does not
+/// define is left out (obs-simple's input has minLength, an R6 element).
+/// Walks the R5 definitions in [ctx]: a property is kept when the
+/// definition of its parent has it, as a name or as a choice with one of
+/// the choice's types; `_name` (a primitive's id and extensions) goes with
+/// `name`.
+Json _asR5(_Context ctx, Json json) {
+  final type = json['resourceType'] as String?;
+  final sd = type == null ? null : ctx.fetchTypeDefinitionRaw(type);
+  if (sd == null) return json;
+  return _shape(ctx, json, sd, type!) as Json;
+}
+
+final Expando<Map<String, Json>> _byPath = Expando();
+
+/// Every property [_asR5] left out, to be listed in the output.
+final Set<String> _dropped = {};
+
+Object? _shape(_Context ctx, Object? v, Json sd, String path) {
+  if (v is List) return [for (final x in v) _shape(ctx, x, sd, path)];
+  if (v is! Map<String, dynamic>) return v;
+  final elements = _byPath[sd] ??= {for (final e in snapshotOf(sd)) e.path: e};
+  final out = <String, dynamic>{};
+  for (final entry in v.entries) {
+    final k = entry.key;
+    if (k == 'resourceType' && path == sd['type']) {
+      out[k] = entry.value;
+      continue;
+    }
+    final name = k.startsWith('_') ? k.substring(1) : k;
+    var e = elements['$path.$name'];
+    String? choiceType;
+    if (e == null) {
+      for (final c in elements.values) {
+        final cp = c.path;
+        if (!cp.endsWith('[x]') || !cp.startsWith('$path.')) continue;
+        final base = cp.substring(path.length + 1, cp.length - 3);
+        if (base.contains('.') || !name.startsWith(base)) continue;
+        final suffix = name.substring(base.length);
+        for (final t in c.types) {
+          if (capitalize(t.workingCode) == suffix) {
+            e = c;
+            choiceType = t.workingCode;
+          }
+        }
+      }
+    }
+    if (e == null) {
+      _dropped.add('$path.$k');
+      continue;
+    }
+    if (k.startsWith('_')) {
+      // a primitive's id and extensions: an Element
+      final el = ctx.fetchTypeDefinitionRaw('Element');
+      out[k] =
+          el == null ? entry.value : _shape(ctx, entry.value, el, 'Element');
+      continue;
+    }
+    out[k] = _shapeChild(ctx, entry.value, sd, e, choiceType);
+  }
+  return out;
+}
+
+Object? _shapeChild(
+  _Context ctx,
+  Object? v,
+  Json sd,
+  Json e,
+  String? choiceType,
+) {
+  if (e.hasContentReference) {
+    final ref = e.contentReference!;
+    final target = ref.substring(ref.indexOf('#') + 1);
+    return _shape(ctx, v, sd, target);
+  }
+  final types = e.types;
+  final code = choiceType ?? (types.length == 1 ? types[0].workingCode : null);
+  if (code == null) return v;
+  final byPath =
+      _byPath[sd] ??= {
+        for (final x in snapshotOf(sd)) x.path: x,
+      };
+  final hasChildren = byPath.keys.any((p) => p.startsWith('${e.path}.'));
+  if (hasChildren && (code == 'BackboneElement' || code == 'Element')) {
+    return _shape(ctx, v, sd, e.path);
+  }
+  if (code == 'Resource' || code == 'DomainResource') {
+    if (v is List) return [for (final x in v) x is Json ? _asR5(ctx, x) : x];
+    return v is Json ? _asR5(ctx, v) : v;
+  }
+  final tsd = ctx.fetchTypeDefinitionRaw(code);
+  if (tsd == null || tsd['kind'] == 'primitive-type') return v;
+  return _shape(ctx, v, tsd, tsd['type'] as String);
+}
 
 class _Host implements IEvaluationContext {
   _Host(this.ctx, this.tests);
@@ -418,6 +536,25 @@ class _Host implements IEvaluationContext {
   ) => null;
 }
 
+/// [v] as FHIR JSON writes it: an empty object or array is left out
+/// ("Objects are never empty", R5 json.html), which is how HL7's runner
+/// sees the output, through its object model.
+Object? _asWritten(Object? v) {
+  if (v is Map) {
+    final m = <String, dynamic>{};
+    for (final e in v.entries) {
+      final c = _asWritten(e.value);
+      if (c != null) m[e.key as String] = c;
+    }
+    return m.isEmpty ? null : m;
+  }
+  if (v is List) {
+    final l = [for (final x in v) _asWritten(x)];
+    return l.isEmpty || l.every((x) => x == null) ? null : l;
+  }
+  return v;
+}
+
 /// The first place [a] and [b] differ, or null when they are equal.
 String? _firstDiff(Object? a, Object? b, String at) {
   if (a is Map && b is Map) {
@@ -473,23 +610,24 @@ Future<void> main(List<String> args) async {
   for (final p in _contextPackages) {
     _loadPackage(ctx, p, out);
   }
+  _finishLoading(ctx);
   await out.flush();
 
   final tests = _parseManifest(File(args[0]).readAsStringSync());
   out.writeln('# ${tests.length} tests in the manifest');
   for (final t in tests) {
-    t.source = _read('$jsonDir/${t.id}-input.json');
+    t.source = _asR5(ctx, _read('$jsonDir/${t.id}-input.json'));
     if (!t.flag('fail')) {
       final e = File('$jsonDir/${t.id}-expected.json');
-      if (e.existsSync()) t.expected = _read(e.path);
+      if (e.existsSync()) t.expected = _asR5(ctx, _read(e.path));
     }
     final inc = t.attrs['include'];
     if (inc != null && inc.isNotEmpty)
-      t.included.add(_read('$jsonDir/$inc.json'));
+      t.included.add(_asR5(ctx, _read('$jsonDir/$inc.json')));
     final reg = t.attrs['register'];
     if (reg != null && reg.isNotEmpty) {
       for (final s in reg.split(',')) {
-        t.included.add(_read('$jsonDir/$s.json'));
+        t.included.add(_asR5(ctx, _read('$jsonDir/$s.json')));
       }
     }
   }
@@ -697,7 +835,9 @@ Future<void> main(List<String> args) async {
             t.expected == null ? null : deepCopy(t.expected!)
               ?..remove('text');
         final d =
-            exp == null ? 'no expected file' : _firstDiff(exp, t.output, '');
+            exp == null
+                ? 'no expected file'
+                : _firstDiff(_asWritten(exp), _asWritten(t.output), '');
         if (d != null) {
           result = 'FAIL';
           detail = 'differs at ${exp == null ? d : _locate(d, exp)}';
@@ -724,9 +864,14 @@ Future<void> main(List<String> args) async {
           }
         }
       }
-    } catch (e) {
+    } catch (e, st) {
       result = 'FAIL';
-      detail = 'threw: $e';
+      // where our code threw, for anything but a deliberate exception
+      final at =
+          e is DefinitionException
+              ? ''
+              : ' at ${st.toString().split('\n').where((l) => l.contains('snapshot/')).take(3).join(' < ')}';
+      detail = 'threw: $e$at';
     }
     if (result == 'pass') {
       pass++;
@@ -740,7 +885,10 @@ Future<void> main(List<String> args) async {
     );
     await out.flush();
   }
-  out.writeln('# pass $pass, fail $fail');
+  out
+    ..writeln('# properties R5 does not define, left out: ${_dropped.length}')
+    ..writeln('# ${_dropped.join(' ')}')
+    ..writeln('# pass $pass, fail $fail');
   await out.close();
   stdout.writeln('pass $pass, fail $fail');
 }

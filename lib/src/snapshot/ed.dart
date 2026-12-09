@@ -16,6 +16,9 @@ T deepCopy<T>(T value) {
         }
         as T;
   }
+  // a typed list of elements stays one, so the copy can stand where the
+  // original did
+  if (v is List<Json>) return <Json>[for (final x in v) deepCopy(x)] as T;
   if (v is List) return [for (final x in v) deepCopy<Object?>(x)] as T;
   return value;
 }
@@ -113,18 +116,40 @@ extension Ed on Json {
 extension TypeRef on Json {
   String get code => this['code'] as String? ?? '';
 
-  /// HL7's getWorkingCode: the code, or for a FHIRPath system type the
-  /// type its structuredefinition-fhir-type extension names.
+  /// HL7's getWorkingCode (ElementDefinition.TypeRefComponent): the type
+  /// a structuredefinition-fhir-type extension on the type names, else the
+  /// type an R2/R3 structuredefinition-xml-type extension on the code
+  /// stands for, else the code.
   String get workingCode {
-    for (final e
-        in this['_code'] is Map
-            ? ((this['_code'] as Json)['extension'] as List<dynamic>? ??
-                const [])
-            : const <dynamic>[]) {
-      if (e is Json &&
-          e['url'] ==
-              'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type') {
-        return (e['valueUrl'] ?? e['valueUri'] ?? code) as String;
+    const fhirType =
+        'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type';
+    const xmlType =
+        'http://hl7.org/fhir/StructureDefinition/structuredefinition-xml-type';
+    final ft = _extensionString(this, fhirType);
+    if (ft != null) return ft;
+    final ce = this['_code'];
+    if (ce is Json) {
+      final s = _extensionString(ce, xmlType);
+      if (s != null) {
+        final l = s.toLowerCase();
+        if (l == 'xsd:gyear or xsd:gyearmonth or xsd:date or xsd:datetime') {
+          return 'dateTime';
+        }
+        if (l == 'xsd:gyear or xsd:gyearmonth or xsd:date') return 'date';
+        if (l == 'xsd:datetime') return 'instant';
+        if (s == 'xsd:token') return 'code';
+        if (s == 'xsd:boolean') return 'boolean';
+        if (s == 'xsd:string') return 'string';
+        if (s == 'xsd:time') return 'time';
+        if (s == 'xsd:int') return 'integer';
+        if (s == 'xsd:decimal OR xsd:double') return 'decimal';
+        if (l == 'xsd:decimal') return 'decimal';
+        if (l == 'xsd:base64binary') return 'base64Binary';
+        if (l == 'xsd:positiveinteger') return 'positiveInt';
+        if (l == 'xsd:nonnegativeinteger') return 'unsignedInt';
+        if (l == 'xsd:anyuri') return 'uri';
+        if (l == 'xhtml:div') return 'xhtml';
+        throw StateError("Unknown xml type '$s'");
       }
     }
     return code;
@@ -289,3 +314,45 @@ void addProfileExtension(Json tr, int i, String url, Json value) {
   final pe = (ul[i] ??= <String, dynamic>{}) as Json;
   addExtension(pe, url, value);
 }
+
+/// HL7's getExtensionString: the primitive value of the one extension
+/// with [url] on [e], or null.
+String? _extensionString(Json e, String url) {
+  for (final x in e['extension'] as List<dynamic>? ?? const []) {
+    if (x is Json && x['url'] == url) {
+      for (final k in x.keys) {
+        if (k.startsWith('value')) {
+          final v = x[k];
+          if (v is Map || v is List) {
+            throw StateError(
+              "Extension '$url' could not be converted to a string",
+            );
+          }
+          return v?.toString();
+        }
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/// HL7's TypeRefComponent.toString, as messages print a type: the code,
+/// then `{profile|...}`, then `(targetProfile|...)`.
+String typeRefString(Json tr) {
+  final b = StringBuffer('${tr['code']}');
+  final p = tr['profile'];
+  if (p is List && p.isNotEmpty) b.write('{${p.join('|')}}');
+  final t = tr['targetProfile'];
+  if (t is List && t.isNotEmpty) b.write('(${t.join('|')})');
+  return b.toString();
+}
+
+/// HL7's ElementDefinition.toString, as messages print an element: the id,
+/// else path:sliceName, else the path.
+String edString(Json e) =>
+    e.hasId
+        ? e.id!
+        : e.sliceName != null
+        ? '${e.path}:${e.sliceName}'
+        : e.path;

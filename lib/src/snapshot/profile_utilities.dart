@@ -8,6 +8,7 @@
 // HL7 publishes.
 import 'package:fhir_validation/src/snapshot/ed.dart';
 import 'package:fhir_validation/src/snapshot/mapping_assistant.dart';
+import 'package:fhir_validation/src/snapshot/messages.dart';
 import 'package:fhir_validation/src/snapshot/path_processor.dart';
 import 'package:fhir_validation/src/snapshot/preprocessor.dart';
 import 'package:fhir_validation/src/snapshot/sort_differential.dart';
@@ -496,14 +497,20 @@ class ProfileUtilities {
       final baseUrl = p['baseDefinition'] as String?;
       if (baseUrl == null) {
         throw DefinitionException(
-          'Profile ${p['name']} (${p['url']}) has no base and no snapshot',
+          formatMessage('PROFILE___HAS_NO_BASE_AND_NO_SNAPSHOT', [
+            p['name'],
+            p['url'],
+          ]),
         );
       }
       final sd = await findProfile(baseUrl);
       if (sd == null) {
         throw DefinitionException(
-          'Profile ${p['name']} (${p['url']}) base $baseUrl could not be '
-          'resolved',
+          formatMessage('PROFILE___BASE__COULD_NOT_BE_RESOLVED', [
+            p['name'],
+            p['url'],
+            baseUrl,
+          ]),
         );
       }
       final msgs = <SnapshotMessage>[];
@@ -536,14 +543,21 @@ class ProfileUtilities {
       for (final msg in msgs) {
         if (msg.severity == SnapshotSeverity.error && msg.ignorable != true) {
           throw DefinitionException(
-            'Profile ${p['name']} (${p['url']}). Error generating snapshot: '
-            '${msg.path}: ${msg.message}',
+            formatMessage('PROFILE___ELEMENT__ERROR_GENERATING_SNAPSHOT_', [
+              p['name'],
+              p['url'],
+              msg.path,
+              msg.message,
+            ]),
           );
         }
       }
       if (!hasSnapshot(p)) {
         throw DefinitionException(
-          'Profile ${p['name']} (${p['url']}). Error generating snapshot',
+          formatMessage('PROFILE___ERROR_GENERATING_SNAPSHOT', [
+            p['name'],
+            p['url'],
+          ]),
         );
       }
     }
@@ -556,7 +570,10 @@ class ProfileUtilities {
     final base = await findProfile(sd['baseDefinition'] as String?);
     if (base == null) {
       throw DefinitionException(
-        'Unable to find base ${sd['baseDefinition']} for ${sd['url']}',
+        formatMessage('UNABLE_TO_FIND_BASE__FOR_', [
+          sd['baseDefinition'],
+          sd['url'],
+        ]),
       );
     }
     await generateSnapshot(
@@ -571,8 +588,10 @@ class ProfileUtilities {
   void _checkNotGenerating(Json sd, String role) {
     if (isGenerating(sd)) {
       throw DefinitionException(
-        'Attempt to use a snapshot on profile ${sd['url']} as $role before '
-        'it is generated',
+        formatMessage(
+          'ATTEMPT_TO_USE_A_SNAPSHOT_ON_PROFILE__AS__BEFORE_IT_IS_GENERATED',
+          [sd['url'], role],
+        ),
       );
     }
   }
@@ -587,10 +606,10 @@ class ProfileUtilities {
     String? profileName,
   ) async {
     if (base == null) {
-      throw DefinitionException('no base profile provided');
+      throw DefinitionException(formatMessage('NO_BASE_PROFILE_PROVIDED'));
     }
     if (derived == null) {
-      throw DefinitionException('no derived structure provided');
+      throw DefinitionException(formatMessage('NO_DERIVED_STRUCTURE_PROVIDED'));
     }
     _checkNotGenerating(
       base,
@@ -598,31 +617,42 @@ class ProfileUtilities {
     );
     _checkNotGenerating(derived, 'Focus for generating a snapshot');
     if (base['type'] == null) {
-      throw DefinitionException('Base profile ${base['url']} has no type');
+      throw DefinitionException(
+        formatMessage('BASE_PROFILE__HAS_NO_TYPE', [base['url']]),
+      );
     }
     if (derived['type'] == null) {
       throw DefinitionException(
-        'Derived profile ${derived['url']} has no type',
+        formatMessage('DERIVED_PROFILE__HAS_NO_TYPE', [derived['url']]),
       );
     }
     if (derived['derivation'] == null) {
       throw DefinitionException(
-        "Derived profile ${derived['url']} has no derivation value and so "
-        "can't be processed",
+        formatMessage(
+          'DERIVED_PROFILE__HAS_NO_DERIVATION_VALUE_AND_SO_CANT_BE_PROCESSED',
+          [derived['url']],
+        ),
       );
     }
     if (base['type'] != derived['type'] &&
         derived['derivation'] == 'constraint') {
       throw DefinitionException(
-        'Base & Derived profiles have different types (${base['url']} = '
-        '${base['type']} vs ${derived['url']} = ${derived['type']})',
+        formatMessage('BASE__DERIVED_PROFILES_HAVE_DIFFERENT_TYPES____VS___', [
+          base['url'],
+          base['type'],
+          derived['url'],
+          derived['type'],
+        ]),
       );
     }
     if (!hasSnapshot(base)) {
       final sdb = await findProfile(base['baseDefinition'] as String?);
       if (sdb == null) {
         throw DefinitionException(
-          'Unable to find base ${base['baseDefinition']} for ${base['url']}',
+          formatMessage('UNABLE_TO_FIND_BASE__FOR_', [
+            base['baseDefinition'],
+            base['url'],
+          ]),
         );
       }
       _checkNotGenerating(sdb, 'an extension base');
@@ -640,8 +670,10 @@ class ProfileUtilities {
     }
     if (_snapshotStack.contains(derived['url'])) {
       throw DefinitionException(
-        'Circular snapshot references detected; cannot generate snapshot '
-        '(stack = $_snapshotStack)',
+        formatMessage(
+          'CIRCULAR_SNAPSHOT_REFERENCES_DETECTED_CANNOT_GENERATE_SNAPSHOT_STACK__',
+          ['[${_snapshotStack.join(', ')}]'],
+        ),
       );
     }
     _generating.add(derived);
@@ -763,8 +795,11 @@ class ProfileUtilities {
             result.isNotEmpty &&
             result[0].types.isNotEmpty) {
           throw DefinitionException(
-            'type on first snapshot element for ${result[0].path} in '
-            '${derived['url']} from ${base['url']}',
+            formatMessage('TYPE_ON_FIRST_SNAPSHOT_ELEMENT_FOR__IN__FROM_', [
+              result[0].path,
+              derived['url'],
+              base['url'],
+            ]),
           );
         }
         mappings!.update();
@@ -1041,7 +1076,7 @@ class ProfileUtilities {
         if (!reslices[key]!.count(ed, sn)) {
           addMessage(
             'StructureDefinition.snapshot.element[$i]',
-            "Duplicate slice name '$sn' on ${ed.id} (element $i)",
+            formatMessage('SNAPSHOT_DUPLICATE_SLICE_NAME', [sn, ed.id, "$i"]),
             SnapshotSeverity.error,
             ignorable: true,
           );
@@ -1051,7 +1086,7 @@ class ProfileUtilities {
         if (!slices[ed.path]!.count(ed, sn)) {
           addMessage(
             'StructureDefinition.snapshot.element[$i]',
-            "Duplicate slice name '$sn' on ${ed.id} (element $i)",
+            formatMessage('SNAPSHOT_DUPLICATE_SLICE_NAME', [sn, ed.id, "$i"]),
             SnapshotSeverity.error,
             ignorable: true,
           );
@@ -1104,8 +1139,11 @@ class ProfileUtilities {
           count <= int.parse(slice.focus.max!)) {
         addMessage(
           'StructureDefinition.snapshot.element[${slice.index}]',
-          'The slice definitions for ${slice.focus.id} have a minimum of '
-              '$count but the slicer has a minimum of ${slice.focus.min}',
+          formatMessage('SD_SLICE_MIN_EXCEEDS_SLICER', [
+            slice.focus.id,
+            slice.focus.min,
+            count,
+          ]),
           forPublication
               ? SnapshotSeverity.error
               : SnapshotSeverity.information,
@@ -1117,8 +1155,11 @@ class ProfileUtilities {
     if (count > -1 && repeats) {
       addMessage(
         'StructureDefinition.snapshot.element[${slice.index}]',
-        'The slice definitions for ${slice.focus.id} have a maximum of '
-            '$count but the slicer has a maximum of ${slice.focus.max}',
+        formatMessage('SD_SLICE_MAX_EXCEEDS_SLICER', [
+          slice.focus.id,
+          slice.focus.max,
+          count,
+        ]),
         SnapshotSeverity.information,
       );
     }
@@ -1137,8 +1178,11 @@ class ProfileUtilities {
     final bt = sub(base);
     if (!hasExtension(derived, _extTypeParameter)) {
       throw DefinitionException(
-        'The base ${versionedUrl(base)} has a type parameter $bt, but the '
-        'derived ${versionedUrl(derived)} has none',
+        formatMessage('SD_TYPE_PARAMETER_MISSING', [
+          versionedUrl(base),
+          bt,
+          versionedUrl(derived),
+        ]),
       );
     }
     final dt = sub(derived);
@@ -1146,12 +1190,12 @@ class ProfileUtilities {
     final dsd = dt == null ? null : await fetchTypeDefinition(dt);
     if (bsd == null) {
       throw DefinitionException(
-        'Unknown type parameter $bt in ${versionedUrl(base)}',
+        formatMessage('SD_TYPE_PARAMETER_UNKNOWN', [versionedUrl(base), bt]),
       );
     }
     if (dsd == null) {
       throw DefinitionException(
-        'Unknown type parameter $dt in ${versionedUrl(derived)}',
+        formatMessage('SD_TYPE_PARAMETER_UNKNOWN', [versionedUrl(derived), dt]),
       );
     }
     Json? t = dsd;
@@ -1160,8 +1204,12 @@ class ProfileUtilities {
     }
     if (t == null) {
       throw DefinitionException(
-        'The type parameter $dt in ${versionedUrl(derived)} is not a '
-        'specialization of $bt in ${versionedUrl(base)}',
+        formatMessage('SD_TYPE_PARAMETER_INVALID', [
+          versionedUrl(base),
+          bt,
+          versionedUrl(derived),
+          dt,
+        ]),
       );
     }
   }
@@ -1308,7 +1356,7 @@ class ProfileUtilities {
         diff[0].remove('type');
       } else if (derived['kind'] != 'logical') {
         throw DefinitionException(
-          'Type set on first element in differential',
+          formatMessage('TYPE_ON_FIRST_DIFFERENTIAL_ELEMENT'),
         );
       }
     }
@@ -1436,7 +1484,11 @@ class ProfileUtilities {
           (ed.hasSliceName ? ':${ed.sliceName}' : '');
       if (ed.hasSliceName && !seen.add(key)) {
         throw DefinitionException(
-          "Duplicate slice name '${ed.sliceName}' at $p in $url",
+          formatMessage('SNAPSHOT_DIFF_DUPLICATE_SLICE_NAME', [
+            ed.sliceName,
+            p,
+            url,
+          ]),
         );
       }
       stack.add([p, key]);
@@ -1449,44 +1501,58 @@ class ProfileUtilities {
         type.contains('/') ? type.substring(type.lastIndexOf('/') + 1) : type;
     for (final ed in elements) {
       if (ed['path'] == null) {
-        throw DefinitionException('No path on element in differential in $url');
+        throw DefinitionException(
+          formatMessage('NO_PATH_ON_ELEMENT_IN_DIFFERENTIAL_IN_', [url]),
+        );
       }
       final p = ed.path;
       // HL7 never clears `first`, so the root may appear anywhere
       if (!((first && t == p) || p.startsWith('$t.'))) {
         throw DefinitionException(
-          'Illegal path $p in differential in $url: must start with $t. '
-          "(or be '$t')",
+          formatMessage('ILLEGAL_PATH__IN_DIFFERENTIAL_IN__MUST_START_WITH_', [
+            p,
+            url,
+            t,
+            " (or be '$t')",
+          ]),
         );
       }
       if (p.contains('.')) {
         for (final pp in p.split('.')) {
           if (pp.isEmpty) {
             throw DefinitionException(
-              'Illegal path $p in differential in $url: name portion missing '
-              "('..')",
+              formatMessage(
+                'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__NAME_PORTION_MISING_',
+                [p, url],
+              ),
             );
           }
           if (pp.length > 64) {
             throw DefinitionException(
-              'Illegal path $p in differential in $url: name portion exceeds '
-              '64 chars in length',
+              formatMessage(
+                'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__NAME_PORTION_EXCEEDS_64_CHARS_IN_LENGTH',
+                [p, url],
+              ),
             );
           }
           for (final ch in pp.runes) {
             final c = String.fromCharCode(ch);
             if (RegExp(r'\s', unicode: true).hasMatch(c)) {
               throw DefinitionException(
-                'Illegal path $p in differential in $url: no unicode '
-                'whitespace',
+                formatMessage(
+                  'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__NO_UNICODE_WHITESPACE',
+                  [p, url],
+                ),
               );
             }
             if (',:;\'"/|?!@#\$%^&*(){}'.contains(c) ||
                 ch < 0x20 ||
                 ch > 0x7a) {
               throw DefinitionException(
-                "Illegal path $p in differential in $url: illegal character "
-                "'$c'",
+                formatMessage(
+                  'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__ILLEGAL_CHARACTER_',
+                  [p, url, c],
+                ),
               );
             }
           }
@@ -1496,8 +1562,10 @@ class ProfileUtilities {
                 stem.contains('[') ||
                 stem.contains(']')) {
               throw DefinitionException(
-                'Illegal path $p in differential in $url: illegal characters '
-                '[]',
+                formatMessage(
+                  'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__ILLEGAL_CHARACTERS_',
+                  [p, url],
+                ),
               );
             }
           }
@@ -1571,23 +1639,31 @@ class ProfileUtilities {
     if (outcome.types.isEmpty) {
       if (outcome.hasContentReference) {
         throw DefinitionException(
-          'Unable to resolve content reference ${outcome.contentReference} '
-          'in this context (${outcome.id}, ${outcome.path})',
+          formatMessage('UNABLE_TO_RESOLVE_CONTENT_REFERENCE_IN_THIS_CONTEXT', [
+            outcome.contentReference,
+            outcome.id,
+            outcome.path,
+          ]),
         );
       }
       throw DefinitionException(
-        '${diffMatches[0].path} has no children '
-        '(${differential[diffCursor].path}) and no types in profile '
-        '$profileName',
+        formatMessage('_HAS_NO_CHILDREN__AND_NO_TYPES_IN_PROFILE_', [
+          diffMatches[0].path,
+          differential[diffCursor].path,
+          profileName,
+        ]),
       );
     }
     if (outcome.types.length > 1) {
       for (final t in outcome.types) {
         if (t.workingCode != 'Reference') {
           throw DefinitionException(
-            '${diffMatches[0].path} has children '
-            '(${differential[diffCursor].path}) and multiple types '
-            '(${typeCode(outcome.types)}) in profile $profileName',
+            formatMessage('_HAS_CHILDREN__AND_MULTIPLE_TYPES__IN_PROFILE_', [
+              diffMatches[0].path,
+              differential[diffCursor].path,
+              typeCode(outcome.types),
+              profileName,
+            ]),
           );
         }
       }
@@ -1595,7 +1671,10 @@ class ProfileUtilities {
     final dt = await getProfileForDataType(outcome.types[0], webUrl, srcSD);
     if (dt == null) {
       throw DefinitionException(
-        'Unknown type ${outcome.types[0].code} at ${diffMatches[0].path}',
+        formatMessage('UNKNOWN_TYPE__AT_', [
+          typeRefString(outcome.types[0]),
+          diffMatches[0].path,
+        ]),
       );
     }
     return dt;
@@ -1676,16 +1755,19 @@ class ProfileUtilities {
         return uncapitalize(t);
       }
       throw DefinitionException(
-        'Unexpected condition in differential: typeSlice.type.list.size() '
-        '== 0 and implicit slice name does not contain a valid type '
-        "('$t'?) at ${d.path}/${d.sliceName}",
+        formatMessage(
+          'UNEXPECTED_CONDITION_IN_DIFFERENTIAL_TYPESLICETYPELISTSIZE__10_AND_IMPLICIT_SLICE_NAME_DOES_NOT_CONTAIN_A_VALID_TYPE__AT_',
+          [t, d.path, d.sliceName],
+        ),
       );
     } else if (d.types.length == 1) {
       return d.types[0].code;
     }
     throw DefinitionException(
-      'Unexpected condition in differential: typeSlice.type.list.size() != '
-      '1 at ${d.path}/${d.sliceName}',
+      formatMessage(
+        'UNEXPECTED_CONDITION_IN_DIFFERENTIAL_TYPESLICETYPELISTSIZE__1_AT_',
+        [d.path, d.sliceName],
+      ),
     );
   }
 
@@ -2236,7 +2318,9 @@ class ProfileUtilities {
     if (const {'SimpleQuantity', 'MoneyQuantity'}.contains(value)) {
       return 'Quantity';
     }
-    throw DefinitionException('Internal error - type not known $value');
+    throw DefinitionException(
+      formatMessage('INTERNAL_ERROR___TYPE_NOT_KNOWN_', [value]),
+    );
   }
 
   /// HL7's isPrimitive.
@@ -2774,9 +2858,12 @@ class ProfileUtilities {
       if (!ok) {
         addMessage(
           '$pn.${derived.path}',
-          'The $kind value ${_describeValue(value)} on '
-              '${derived.id ?? derived.path} conflicts with the fixed value '
-              '${_describeValue(base[bf])} in the base',
+          formatMessage('SNAPSHOT_DIFF_FIXED_CONFLICT', [
+            kind,
+            derived.id ?? derived.path,
+            _describeValue(value),
+            _describeValue(base[bf]),
+          ]),
           SnapshotSeverity.error,
         );
       }
@@ -2784,9 +2871,12 @@ class ProfileUtilities {
       if (!_meetsPattern(value, base[bp])) {
         addMessage(
           '$pn.${derived.path}',
-          'The $kind value ${_describeValue(value)} on '
-              '${derived.id ?? derived.path} does not meet the pattern '
-              '${_describeValue(base[bp])} in the base',
+          formatMessage('SNAPSHOT_DIFF_PATTERN_CONFLICT', [
+            kind,
+            derived.id ?? derived.path,
+            _describeValue(value),
+            _describeValue(base[bp]),
+          ]),
           SnapshotSeverity.error,
         );
       }
@@ -2890,7 +2980,7 @@ class ProfileUtilities {
       final snap = snapshotOf(profile);
       if (snap.isEmpty) {
         throw DefinitionException(
-          'Snapshot for ${versionedUrl(profile)} is empty',
+          formatMessage('SNAPSHOT_IS_EMPTY', [versionedUrl(profile)]),
         );
       }
       final e = snap[0];
@@ -3082,8 +3172,12 @@ class ProfileUtilities {
           (derived['maxLength'] as num) > (base['maxLength'] as num)) {
         addMessage(
           '$pn.${derived.path}',
-          'The element ${derived.path} loosens the maxLength from '
-              '${base['maxLength']} to ${derived['maxLength']}',
+          formatMessage('SNAPSHOT_DIFF_LOOSENS', [
+            derived.path,
+            'maxLength',
+            '${derived['maxLength']}',
+            '${base['maxLength']}',
+          ]),
           SnapshotSeverity.warning,
         );
       } else if (!samePrim(derived, base, 'maxLength')) {
@@ -3111,8 +3205,13 @@ class ProfileUtilities {
       if (c != null && (loosens > 0 ? c > 0 : c < 0)) {
         addMessage(
           '$pn.${derived.path}',
-          'The element ${derived.path} loosens the $field from ${base[bk]} '
-              'to ${derived[dk]}',
+          formatMessage('SNAPSHOT_DIFF_LOOSENS', [
+            derived.path,
+            field,
+            // HL7 prints primitiveValue(): null for a Quantity
+            if (derived[dk] is Map) null else derived[dk],
+            if (base[bk] is Map) null else base[bk],
+          ]),
           SnapshotSeverity.warning,
         );
       } else if (!sameChoice(derived, base, field)) {
@@ -3275,9 +3374,10 @@ class ProfileUtilities {
       if (!samePrim(derived, base, 'isSummary')) {
         if (base['isSummary'] != null && context.version != '1.4.0') {
           throw DefinitionException(
-            'Error in profile $purl at ${derived.path}: Base isSummary = '
-            '${base['isSummary']}, derived isSummary = '
-            '${derived['isSummary']}',
+            formatMessage(
+              'ERROR_IN_PROFILE__AT__BASE_ISSUMMARY___DERIVED_ISSUMMARY__',
+              [purl, derived.path, base['isSummary'], derived['isSummary']],
+            ),
           );
         }
         copyPrim(base, derived, 'isSummary');
@@ -3340,9 +3440,12 @@ class ProfileUtilities {
                   (bc['expression'] as String).trim()) {
             addMessage(
               '$pn.${derived.path}',
-              "The constraint key '${s['key']}' on ${derived.path} has the "
-                  "expression '${s['expression']}' but the base has "
-                  "'${bc['expression']}'",
+              formatMessage('SNAPSHOT_CONSTRAINT_KEY_CONFLICT', [
+                s['key'],
+                derived.path,
+                s['expression'],
+                bc['expression'],
+              ]),
               SnapshotSeverity.error,
             );
           }
@@ -3610,10 +3713,11 @@ class ProfileUtilities {
     var ok = false;
     final b = <String>[];
     final t = ts.workingCode;
+    final tDesc = typeRefString(ts);
     for (final td in base.types) {
       var matchType = false;
       final tt = td.workingCode;
-      b.add(tt);
+      b.add(typeRefString(td));
       if (td.code.isNotEmpty && tt == t) matchType = true;
       if (!matchType) {
         final sdt = context.fetchTypeDefinitionRaw(tt);
@@ -3654,8 +3758,15 @@ class ProfileUtilities {
             } else {
               addMessage(
                 derived.path,
-                'Error at $purl#${derived.path}: The target profile $u is '
-                'not a valid constraint on the base (${td.targetProfiles})',
+                formatMessage(
+                  'ERROR_AT__THE_TARGET_PROFILE__IS_NOT__VALID_CONSTRAINT_ON_THE_BASE_',
+                  [
+                    purl,
+                    derived.path,
+                    u,
+                    '[${td.targetProfiles.map((x) => 'CanonicalType[$x]').join(', ')}]',
+                  ],
+                ),
                 SnapshotSeverity.error,
               );
             }
@@ -3667,8 +3778,10 @@ class ProfileUtilities {
     }
     if (!ok) {
       throw DefinitionException(
-        'StructureDefinition $purl at ${derived.path}: Illegal constrained '
-        'type $t from ${b.join(', ')} in ${srcSD['url']}',
+        formatMessage(
+          'STRUCTUREDEFINITION__AT__ILLEGAL_CONSTRAINED_TYPE__FROM__IN_',
+          [purl, derived.path, tDesc, b.join(', '), srcSD['url']],
+        ),
       );
     }
   }
@@ -3736,7 +3849,7 @@ class ProfileUtilities {
       addMessage(
         dest.id ?? '',
         "The $fieldName value has type '$ft' which is not valid (valid "
-        "${dest.types.length == 1 ? 'type' : 'types'}: $types)",
+        "${dest.types.length == 1 ? 'type' : 'types'}: [${types.join(', ')}])",
         SnapshotSeverity.error,
       );
     }
@@ -3811,7 +3924,10 @@ class ProfileUtilities {
     for (final ed in list) {
       if (ed['path'] == null) {
         throw DefinitionException(
-          'No path on element definition ${list.indexOf(ed)} in $name',
+          formatMessage('NO_PATH_ON_ELEMENT_DEFINITION__IN_', [
+            '${list.indexOf(ed)}',
+            name,
+          ]),
         );
       }
       // HL7's SliceList.seeElement
@@ -3839,8 +3955,12 @@ class ProfileUtilities {
       if (idList.containsKey(bs)) {
         addMessage(
           '$name.$bs',
-          'Same id $bs on multiple elements ${idList[bs]}/${ed.path} in '
-              '$name',
+          formatMessage('SAME_ID_ON_MULTIPLE_ELEMENTS__IN_', [
+            bs,
+            idList[bs],
+            ed.path,
+            name,
+          ]),
           SnapshotSeverity.error,
         );
       }

@@ -8,6 +8,13 @@ const _extSuppressed =
     'http://hl7.org/fhir/StructureDefinition/elementdefinition-suppress';
 
 /// HL7's MappingAssistant.
+/// HL7's UserDataNames.mappings_inherited: set on a profile's own mapping
+/// declarations when its snapshot is generated. It stays on the object, and
+/// HL7 copies user data while generating (Base.setCopyUserData(true) in
+/// generateSnapshot), so a profile built on this one inherits the mark with
+/// the copied declaration and keeps it even when no element uses it.
+final Expando<bool> _mappingsInherited = Expando('mappings_inherited');
+
 class MappingAssistant {
   /// The mapping merger for generating [derived]'s snapshot from [base].
   MappingAssistant(
@@ -18,7 +25,7 @@ class MappingAssistant {
   ) : _suppressedMappings = suppressedMappings ?? [] {
     for (final m in listOf(_derived, 'mapping')) {
       _masterList.add(m);
-      if (!_isSuppressed(m)) _inherited.add(m);
+      if (!_isSuppressed(m)) _mappingsInherited[m] = true;
     }
     for (final m in listOf(base, 'mapping')) {
       if (_notExcluded(m)) {
@@ -33,9 +40,9 @@ class MappingAssistant {
               n = '$identity$i';
             }
             _renames[identity!] = n;
-            _masterList.add(deepCopy(m)..['identity'] = n);
+            _masterList.add(_copy(m)..['identity'] = n);
           } else {
-            _masterList.add(deepCopy(m));
+            _masterList.add(_copy(m));
           }
         } else {
           for (final f in const ['name', 'uri', 'comment']) {
@@ -53,8 +60,14 @@ class MappingAssistant {
   final String _version;
   final List<String> _suppressedMappings;
   final List<Json> _masterList = [];
-  final Set<Json> _inherited = Set.identity();
   final Map<String, String> _renames = {};
+
+  /// HL7's copy() with user data copied, as during generation.
+  static Json _copy(Json m) {
+    final c = deepCopy(m);
+    if (_mappingsInherited[m] == true) _mappingsInherited[c] = true;
+    return c;
+  }
 
   bool _notExcluded(Json m) =>
       m['uri'] == null || !_suppressedMappings.contains(m['uri']);
@@ -92,7 +105,9 @@ class MappingAssistant {
     }
     final list = [
       for (final t in _masterList)
-        if (usedList.any((u) => identical(u, t)) || _inherited.contains(t)) t,
+        if (usedList.any((u) => identical(u, t)) ||
+            _mappingsInherited[t] == true)
+          t,
     ];
     if (list.isEmpty) {
       _derived.remove('mapping');

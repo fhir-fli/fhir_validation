@@ -2,6 +2,7 @@
 // hapifhir/org.hl7.fhir.core 0d7ce714): merges the root element of a data
 // type profile into the element that uses the profile.
 import 'package:fhir_validation/src/snapshot/ed.dart';
+import 'package:fhir_validation/src/snapshot/messages.dart';
 import 'package:fhir_validation/src/snapshot/profile_utilities.dart';
 
 /// HL7's TypeProfileRootMerger.
@@ -46,10 +47,11 @@ class TypeProfileRootMerger {
   ) async {
     final issues = <SnapshotMessage>[];
     complete = true;
-    void error(String msg) =>
-        issues.add(SnapshotMessage(path, msg, SnapshotSeverity.error));
+    void error(String key, List<Object?> args) => issues.add(
+      SnapshotMessage(path, formatMessage(key, args), SnapshotSeverity.error),
+    );
     if (typeRoot.hasSlicing) {
-      error('The type profile $profileUrl slices its root, used at $path');
+      error('SNAPSHOT_TYPE_ROOT_SLICING', [profileUrl, path]);
     }
     for (final c in listOf(typeRoot, 'code')) {
       if (!listOf(element, 'code').any(
@@ -69,10 +71,7 @@ class TypeProfileRootMerger {
       if (choiceKey(element, 'defaultValue') == null) {
         copyChoice(element, typeRoot, 'defaultValue');
       } else if (!sameChoice(element, typeRoot, 'defaultValue')) {
-        error(
-          'The type profile $profileUrl has a default value that conflicts '
-          'with the one at $path',
-        );
+        error('SNAPSHOT_TYPE_ROOT_DEFAULT_CONFLICT', [profileUrl, path]);
       }
     }
     _mergeFixedOrPattern(element, typeRoot, profileUrl, path, issues);
@@ -88,8 +87,13 @@ class TypeProfileRootMerger {
           issues.add(
             SnapshotMessage(
               path,
-              'The $field ${typeRoot[tk]} of the type profile $profileUrl '
-              'cannot be compared with ${element[ek]} at $path',
+              formatMessage('SNAPSHOT_TYPE_ROOT_VALUE_UNCOMPARABLE', [
+                profileUrl,
+                path,
+                field,
+                _describe(tk, typeRoot[tk]),
+                _describe(ek, element[ek]),
+              ]),
               SnapshotSeverity.warning,
             ),
           );
@@ -123,11 +127,13 @@ class TypeProfileRootMerger {
           inv['expression'] is String &&
           (existing['expression'] as String).trim() !=
               (inv['expression'] as String).trim()) {
-        error(
-          'The type profile $profileUrl has constraint ${inv['key']} '
-          "'${inv['expression']}' which conflicts with "
-          "'${existing['expression']}' at $path",
-        );
+        error('SNAPSHOT_TYPE_ROOT_CONSTRAINT_CONFLICT', [
+          profileUrl,
+          path,
+          inv['key'],
+          inv['expression'],
+          existing['expression'],
+        ]);
       }
     }
     if (typeRoot['mustHaveValue'] == true) element['mustHaveValue'] = true;
@@ -203,9 +209,12 @@ class TypeProfileRootMerger {
         issues.add(
           SnapshotMessage(
             path,
-            'The type profile $profileUrl has a '
-            '${tf != null ? 'fixed' : 'pattern'} value that conflicts with '
-            'the ${ef != null ? 'fixed' : 'pattern'} value at $path',
+            formatMessage('SNAPSHOT_TYPE_ROOT_FIXED_CONFLICT', [
+              profileUrl,
+              path,
+              if (tf != null) 'fixed' else 'pattern',
+              if (ef != null) 'fixed' else 'pattern',
+            ]),
             SnapshotSeverity.error,
           ),
         );
@@ -288,6 +297,19 @@ class TypeProfileRootMerger {
     return m['map'] as String?;
   }
 
+  /// HL7's describe: a Quantity as its value and unit, a primitive as its
+  /// value, anything else as its type. [key] is the minValue[x] or
+  /// maxValue[x] key, whose suffix is the type.
+  static String _describe(String key, Object? v) {
+    final type = key.substring('minValue'.length);
+    if (type == 'Quantity' && v is Json) {
+      final unit = v['code'] ?? v['unit'] ?? '';
+      return '${v['value']} $unit';
+    }
+    if (v is Map || v is List) return type;
+    return '$v';
+  }
+
   static int _maxAsInt(String? max) {
     if (max == null || max == '*') return 0x7fffffff;
     return int.tryParse(max) ?? 0x7fffffff;
@@ -324,8 +346,20 @@ class TypeProfileRootMerger {
     }
     const dates = {'Date', 'DateTime', 'Instant'};
     if (dates.contains(t1) && t1 == t2) {
-      final d1 = DateTime.tryParse('$v1');
-      final d2 = DateTime.tryParse('$v2');
+      // a partial date stands for its first moment, as HL7's getValue
+      DateTime? parse(Object? v) {
+        final t = '$v';
+        return DateTime.tryParse(
+          RegExp(r'^\d{4}$').hasMatch(t)
+              ? '$t-01-01'
+              : RegExp(r'^\d{4}-\d{2}$').hasMatch(t)
+              ? '$t-01'
+              : t,
+        );
+      }
+
+      final d1 = parse(v1);
+      final d2 = parse(v2);
       return d1 == null || d2 == null ? null : d1.compareTo(d2);
     }
     if (t1 == 'Time' && t2 == 'Time') {
