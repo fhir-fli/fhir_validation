@@ -8,7 +8,9 @@
 // for R4B (ValidationEngine.loadTx and loadExt, hapifhir/org.hl7.fhir.core):
 // hl7.fhir.r4b.core, hl7.terminology.r4 and hl7.fhir.uv.extensions.r4.
 // <examples dir> holds one JSON resource per file. Each output line:
-// file, number of errors, the errors.
+// file, number of errors, the errors. With VALIDATE_WARNINGS=1 in the
+// environment, warnings are listed too, each led by "warning:" (an
+// extensible binding reports as a warning, so only this shows it).
 // Run it before and after a change to see what the change did to examples
 // HL7 published as valid. R4B only (the r4Validation model).
 import 'dart:convert';
@@ -57,6 +59,7 @@ Future<void> main(List<String> args) async {
           .toList()
         ..sort((a, b) => a.path.compareTo(b.path));
   const engine = FhirValidationEngine(r4Validation);
+  final withWarnings = Platform.environment['VALIDATE_WARNINGS'] == '1';
   for (final f in files) {
     final name = f.uri.pathSegments.last;
     String line;
@@ -69,6 +72,12 @@ Future<void> main(List<String> args) async {
       final errors = [
         for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
           '${d.path}: ${d.diagnostics}'.replaceAll(RegExp(r'\s+'), ' '),
+        if (withWarnings)
+          for (final d in r.toJson()['warning'] as List<ValidationDiagnostics>)
+            'warning: ${d.path}: ${d.diagnostics}'.replaceAll(
+              RegExp(r'\s+'),
+              ' ',
+            ),
       ];
       line = '$name\t${errors.length}\t${errors.join(' | ')}';
     } on Object catch (e) {
