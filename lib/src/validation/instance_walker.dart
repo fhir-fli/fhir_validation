@@ -1013,7 +1013,6 @@ class _Walker {
       FixedValues((n, m) => results.addResult(n, m, Severity.error)).check(
         node,
         required,
-        required.fhirType,
         partner: partner,
         fixedPartner: _fixedPartnerOf(element, name),
         fixedSource: url,

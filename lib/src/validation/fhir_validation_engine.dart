@@ -36,8 +36,12 @@ class FhirValidationEngine {
         Severity.error,
       );
     }
-    return validateFhirMap(
-      structureToValidate: resourceMap,
+    // The string itself is what is walked: decoding and encoding it again
+    // would lose a decimal's written text (`4.50` came back `4.5`, so a
+    // value fixed to 4.5 matched) and the lines and columns results give.
+    return _validate(
+      resourceMap,
+      structureToValidate,
       structureDefinition: structureDefinition,
       resourceCache: resourceCache,
       client: client,
@@ -55,8 +59,27 @@ class FhirValidationEngine {
   /// "Resource not found at `<url>`". A caller with a store of canonicals — a
   /// server's own database, a package folder — passes a [ResourceCache] over
   /// it and validation works offline.
+  ///
+  /// A map holds numbers, not their text: a decimal written `4.50` is the
+  /// number 4.5 here. [validateFhirString] keeps the text.
   Future<ValidationResults> validateFhirMap({
     required Map<String, dynamic> structureToValidate,
+    Client? client,
+    FhirNode? structureDefinition,
+    ResourceCache? resourceCache,
+  }) => _validate(
+    structureToValidate,
+    null,
+    structureDefinition: structureDefinition,
+    resourceCache: resourceCache,
+    client: client,
+  );
+
+  /// Validates [structureToValidate], walked from [source] when given, else
+  /// from the map encoded.
+  Future<ValidationResults> _validate(
+    Map<String, dynamic> structureToValidate,
+    String? source, {
     Client? client,
     FhirNode? structureDefinition,
     ResourceCache? resourceCache,
@@ -86,7 +109,7 @@ class FhirValidationEngine {
 
     // Begin validation
     return _evaluateResource(
-      structureToValidate: structureToValidate,
+      source: source ?? jsonEncode(structureToValidate),
       structureDefinition: structureDefinition,
       type: type,
       resourceCache: cache,
@@ -95,7 +118,7 @@ class FhirValidationEngine {
 
   /// Evaluate a resource against its StructureDefinition
   Future<ValidationResults> _evaluateResource({
-    required Map<String, dynamic> structureToValidate,
+    required String source,
     required FhirNode structureDefinition,
     required String type,
     required ResourceCache resourceCache,
@@ -103,7 +126,7 @@ class FhirValidationEngine {
     final results = ValidationResults();
     Node node;
     try {
-      node = parse(jsonEncode(structureToValidate), Settings(), type);
+      node = parse(source, Settings(), type);
     } on Exception catch (e) {
       return results..addResult(
         null,

@@ -1,37 +1,50 @@
+import 'dart:convert';
+
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_validation/fhir_validation.dart';
 
-/// ElementDefinition.fixed[x] and pattern[x] checked against a value, as
-/// HL7's InstanceValidator.checkFixedValue checks them
-/// (hapifhir/org.hl7.fhir.core 89a4df6d), type by type, with its messages
-/// (Messages.properties, same commit).
+/// ElementDefinition.fixed[x] and pattern[x] checked against a value.
 ///
-/// Where this differs from that code, on purpose:
-/// - Address.postalCode is read from `postalCode`; HL7 reads a child named
-///   `zip`, which no Address has, so a fixed postal code always failed.
-/// - A pattern's Address.line that is not found is reported; HL7 writes that
-///   message to a list it then drops.
+/// The rule is the specification's, read 2026-12-09 in
+/// StructureDefinition-ElementDefinition.json (hl7.fhir.r4b.core#4.3.0):
+/// fixed[x], "all values must be an exact match (case and accent
+/// sensitive). Missing elements/attributes must also be missing"; pattern[x],
+/// "any value in the pattern must be found in the instance. Other additional
+/// values may be found too", where "each element provided in the pattern[x]
+/// array must (recursively) match at least one element from the instance
+/// array". It is applied to every element of the value, whatever its type,
+/// and to a primitive's id and extensions, which JSON gives in its `_name`
+/// partner.
+///
+/// The messages are HL7's (InstanceValidator.checkFixedValue,
+/// hapifhir/org.hl7.fhir.core 89a4df6d; Messages.properties, same commit).
+/// HL7 compares a fixed list of parts for 15 types, so where it reaches less
+/// than the rule, this reports more:
+/// - Parts HL7 leaves out are compared (Address.type, district and period;
+///   ContactPoint.rank; Attachment.creation; Timing.code; R5 SampledData),
+///   and the types it has no case for (Timing.repeat, Money, Annotation),
+///   where HL7 says "Unhandled fixed value type".
+/// - A pattern's repeating parts (HumanName.given, Timing.event, its
+///   extensions) are each found among the instance's, as for coding; HL7
+///   wants the same count and order there.
+/// - HumanName's parts are counted apart. HL7 gathers them into one list
+///   it never clears; on validator_cli 7.0.2, a name equal to a fixed
+///   `{family: Ng, given: [Ana]}` gives "Expected 1 but found 2 given
+///   elements" (output read 2026-12-09, tool/hl7_cases).
+/// - Address.postalCode is read from `postalCode`; HL7 reads `zip`, which
+///   no Address has.
+/// - A pattern's Address.line that is not found is reported; HL7 writes it
+///   to a list it drops.
 /// - A fixed extension's value is compared with the instance extension's
 ///   own value[x]; HL7 looks for it under a nested `extension`.
-/// - HumanName's family, given, prefix and suffix are counted apart. HL7
-///   gathers them into one list it never clears (its Element.
-///   getNamedChildren appends). Output read 2026-12-09 from HL7's
-///   validator_cli.jar 7.0.2, for a name exactly equal to a fixed
-///   `{family: Ng, given: [Ana]}`: "Expected 1 but found 2 given elements"
-///   and "Expected 0 but found 2 prefix elements".
-/// - The context a message names is the element that holds the fixed value
-///   (`url#Observation.referenceRange.high`). For a complex type HL7 names
-///   the element's parent there (`#Observation.referenceRange`), passing
-///   the parent's id where its other call sites pass the element's.
+/// - A message names the element that holds the fixed value
+///   (`url#Observation.referenceRange.high`); for a complex type HL7 names
+///   its parent there.
 /// - A pattern item not found lists its issues as `path: message`; HL7
-///   prints its Java ValidationMessage objects.
+///   prints its Java message objects.
 /// - A fixed decimal held as a JSON number (a [JsonNode] over `jsonDecode`)
-///   has lost its written text (`1.50` reads back `1.5`), so it compares by
-///   number; given as text, it compares as text, as HL7 does.
-///
-/// A primitive's id and extensions come from its JSON partner (`_code`),
-/// in the instance and in the fixed value alike, as HL7's element tree
-/// joins them.
+///   has lost its written text (`1.50` reads back `1.5`), so it matches the
+///   same number; given as text, as HL7 does, it must match the text.
 class FixedValues {
   /// Reports each error to [report].
   FixedValues(this.report);
@@ -39,15 +52,13 @@ class FixedValues {
   /// Where an error goes: the node it is on, and its message.
   final void Function(Node node, String message) report;
 
-  /// Checks [value] (absent when null) against [fixed] (of FHIR type
-  /// [type]), under [parent]. For a primitive, [partner] and
-  /// [fixedPartner] are the `_name` objects that carry its id and
-  /// extensions. [fixedSource] is the profile's url and [context] the url
-  /// and element id (`url#Observation.code`).
+  /// Checks [value] (absent when null) against [fixed], under [parent].
+  /// For a primitive, [partner] and [fixedPartner] are the `_name` objects
+  /// that carry its id and extensions. [fixedSource] is the profile's url
+  /// and [context] the url and element id (`url#Observation.code`).
   bool check(
     Node? value,
-    FhirNode? fixed,
-    String type, {
+    FhirNode? fixed, {
     required String fixedSource,
     required String propName,
     required bool pattern,
@@ -56,10 +67,9 @@ class FixedValues {
     Node? partner,
     FhirNode? fixedPartner,
   }) {
-    final focus =
-        value is LiteralNode && value.value == null && partner != null
-            ? partner
-            : value ?? partner;
+    final hasValue =
+        !(value == null || (value is LiteralNode && value.value == null));
+    final focus = hasValue ? value : (partner ?? value);
     final fixedEmpty = _isEmpty(fixed) && _isEmpty(fixedPartner);
     if (fixedEmpty && focus == null) return true;
     if (fixedEmpty) {
@@ -85,11 +95,11 @@ class FixedValues {
       );
       return false;
     }
-    var ok = true;
-    final fields = _fields[type];
-    if (_primitives.contains(type)) {
+    final args = (fixedSource, pattern, context);
+    if (fixed == null || fixed.isPrimitive) {
+      var ok = true;
       final expected = fixed?.primitiveValue;
-      final actual = value == null ? null : _primitiveOf(value);
+      final actual = hasValue ? _primitiveOf(value) : null;
       if (!_same(fixed, expected, actual)) {
         // _DT_Fixed_Wrong.
         report(
@@ -99,216 +109,160 @@ class FixedValues {
         );
         ok = false;
       }
-    } else if (focus is! ObjectNode) {
-      report(focus, 'Unhandled fixed value type $type');
+      // The id and extensions: from the `_name` partners, and for a typed
+      // fixed value from the primitive itself.
+      final typed = fixed != null && fixed is! JsonNode ? fixed : null;
+      ok =
+          _parts(
+            partner is ObjectNode ? partner : null,
+            [if (fixedPartner != null) fixedPartner, if (typed != null) typed],
+            const ['id'],
+            focus,
+            args,
+          ) &&
+          ok;
+      return _extensions(
+            focus,
+            partner is ObjectNode ? _children(partner, 'extension') : const [],
+            [
+              ...?fixedPartner?.getChildrenByName('extension'),
+              ...?typed?.getChildrenByName('extension'),
+            ],
+            args,
+          ) &&
+          ok;
+    }
+    if (focus is! ObjectNode) {
+      // A primitive or an array where the fixed value is complex: the
+      // structure check reports the shape.
       return false;
-    } else if (fields != null) {
-      for (final (name, fieldType) in fields) {
+    }
+    final ok = _parts(focus, [fixed], _presentNames(fixed), focus, args);
+    return _extensions(
+          focus,
+          _children(focus, 'extension'),
+          fixed.getChildrenByName('extension'),
+          args,
+        ) &&
+        ok;
+  }
+
+  /// The elements of [holder] against those of [fixeds] (one value, or a
+  /// primitive's partner and the typed primitive), named [names]; for a
+  /// fixed value, also every element [holder] has that they do not.
+  bool _parts(
+    ObjectNode? holder,
+    List<FhirNode> fixeds,
+    List<String> names,
+    Node focus,
+    (String, bool, String) args,
+  ) {
+    final (fixedSource, pattern, context) = args;
+    var ok = true;
+    final matched = <String>{};
+    for (final name in names) {
+      final fixedItems = [
+        for (final f in fixeds) ...f.getChildrenByName(name),
+      ];
+      if (fixedItems.isEmpty) continue;
+      final key = holder == null ? null : _keyFor(holder, name, fixedItems);
+      if (key != null) matched.add(key);
+      final instance =
+          key == null || holder == null
+              ? const <(Node?, Node?)>[]
+              : _items(holder, key);
+      final fixedPartners = [
+        for (final f in fixeds)
+          if (f is JsonNode) ...f.getChildrenByName('_$name'),
+      ];
+      final isList =
+          fixedItems.length > 1 ||
+          instance.length > 1 ||
+          (key != null && holder?.getPropertyNode(key) is ArrayNode) ||
+          fixeds.any(
+            (f) => f is JsonNode && f.value is Map && f.json[name] is List,
+          );
+      if (!isList) {
+        final (v, p) = instance.isEmpty ? (null, null) : instance.single;
         ok =
             check(
-              _child(focus, name),
-              _fixedChild(fixed!, name),
-              fieldType,
+              v,
+              fixedItems.single,
               fixedSource: fixedSource,
               propName: name,
               pattern: pattern,
               context: context,
               parent: focus,
-              partner: _child(focus, '_$name'),
-              fixedPartner: _fixedChild(fixed, '_$name'),
+              partner: p,
+              fixedPartner: _at(fixedPartners, 0),
+            ) &&
+            ok;
+        continue;
+      }
+      ok = _list(focus, name, instance, fixedItems, fixedPartners, args) && ok;
+    }
+    if (pattern || holder == null) return ok;
+    for (final property in holder.children) {
+      final key = property.key?.value;
+      if (key == null ||
+          key == 'extension' ||
+          key == 'resourceType' ||
+          key == 'fhir_comments') {
+        continue;
+      }
+      final own = key.startsWith('_') ? key.substring(1) : key;
+      if (matched.contains(own)) continue;
+      // Only `id` is compared on a primitive's partner.
+      if (!identical(holder, focus) && own != 'id') continue;
+      if (key.startsWith('_') && holder.getPropertyNode(own) != null) continue;
+      final items = _items(holder, own);
+      if (holder.getPropertyNode(own) is ArrayNode ||
+          holder.getPropertyNode('_$own') is ArrayNode) {
+        // The count messages HL7 gives for its repeating parts.
+        report(focus, 'Expected 0 but found ${items.length} $own elements');
+        ok = false;
+        continue;
+      }
+      for (final (v, p) in items) {
+        ok =
+            check(
+              v,
+              null,
+              fixedSource: fixedSource,
+              propName: own,
+              pattern: false,
+              context: context,
+              parent: focus,
+              partner: p,
             ) &&
             ok;
       }
-      ok = _lists(focus, fixed!, type, fixedSource, pattern, context) && ok;
-    } else {
-      // Internal_INT_Bad_Type.
-      report(focus, 'Unhandled fixed value type $type');
-      return false;
-    }
-    final extensionsOf = _primitives.contains(type) ? partner : focus;
-    final fixedExtensionsOf = _primitives.contains(type) ? fixedPartner : fixed;
-    return _extensions(
-          focus,
-          extensionsOf,
-          fixedExtensionsOf,
-          fixedSource,
-          pattern,
-          context,
-        ) &&
-        ok;
-  }
-
-  /// The repeating parts HL7 checks by count, or for a pattern by finding
-  /// each fixed item among the instance's.
-  bool _lists(
-    ObjectNode focus,
-    FhirNode fixed,
-    String type,
-    String fixedSource,
-    bool pattern,
-    String context,
-  ) {
-    var ok = true;
-    switch (type) {
-      case 'CodeableConcept':
-        ok = _list(
-          focus,
-          fixed,
-          'coding',
-          'Coding',
-          fixedSource,
-          pattern,
-          context,
-          count:
-              (want, have) => 'Expected $want but found $have coding elements',
-          notFound: (item, issues) {
-            final s = _fixedChild(item, 'system')?.primitiveValue;
-            final c = _fixedChild(item, 'code')?.primitiveValue;
-            final d = _fixedChild(item, 'display')?.primitiveValue;
-            final us = _fixedChild(item, 'userSelected')?.primitiveValue;
-            // TYPE_CHECKS_PATTERN_CC and _CC_US.
-            return us == null
-                ? "The pattern [system $s, code $c, and display '$d'] "
-                    'defined in the profile $fixedSource not found. '
-                    'Issues: $issues'
-                : "The pattern [system $s, code $c, display '$d' and "
-                    'userSelected $us] defined in the profile $fixedSource '
-                    'not found. Issues: $issues';
-          },
-        );
-      case 'Address':
-        ok = _list(
-          focus,
-          fixed,
-          'line',
-          'string',
-          fixedSource,
-          pattern,
-          context,
-          count: (want, have) => 'Expected $want but found $have line elements',
-          notFound:
-              (item, issues) =>
-                  // PATTERN_CHECK_STRING.
-                  'The pattern [${item.primitiveValue}] defined in the profile '
-                  '$fixedSource not found. Issues: $issues',
-        );
-      case 'HumanName':
-        for (final part in const ['family', 'given', 'prefix', 'suffix']) {
-          final fixedParts = fixed.getChildrenByName(part);
-          if (pattern && fixedParts.isEmpty) continue;
-          final parts = _children(focus, part);
-          final partners = _children(focus, '_$part');
-          final fixedPartners = fixed.getChildrenByName('_$part');
-          final want = part == 'family' ? (fixedParts.isEmpty ? 0 : 1) : null;
-          final countOk =
-              want == null
-                  ? parts.length == fixedParts.length
-                  : (parts.isNotEmpty) == (want == 1);
-          if (!countOk) {
-            // Fixed_Type_Checks_DT_Name_Family/_Given/_Prefix/_Suffix.
-            report(
-              focus,
-              'Expected ${want ?? fixedParts.length} but found '
-              '${parts.length} $part elements',
-            );
-            ok = false;
-            continue;
-          }
-          for (var i = 0; i < parts.length; i++) {
-            ok =
-                check(
-                  parts[i],
-                  fixedParts[i],
-                  'string',
-                  fixedSource: fixedSource,
-                  propName: part,
-                  pattern: pattern,
-                  context: context,
-                  parent: focus,
-                  partner: _at(partners, i),
-                  fixedPartner: _atFixed(fixedPartners, i),
-                ) &&
-                ok;
-          }
-        }
-      case 'Timing':
-        final repeat = _fixedChild(fixed, 'repeat');
-        final focusRepeat = _child(focus, 'repeat');
-        if (!_isEmpty(repeat) && focusRepeat != null) {
-          // HL7 hands Timing.repeat to checkFixedValue, which has no case
-          // for it: Internal_INT_Bad_Type.
-          report(focusRepeat, 'Unhandled fixed value type Timing.repeat');
-          ok = false;
-        } else {
-          ok =
-              check(
-                focusRepeat,
-                repeat,
-                'Timing.repeat',
-                fixedSource: fixedSource,
-                propName: 'value',
-                pattern: pattern,
-                context: context,
-                parent: focus,
-              ) &&
-              ok;
-        }
-        final events = _children(focus, 'event');
-        final partners = _children(focus, '_event');
-        final fixedEvents = fixed.getChildrenByName('event');
-        final fixedPartners = fixed.getChildrenByName('_event');
-        if (events.length != fixedEvents.length) {
-          // Bundle_MSG_Event_Count.
-          report(
-            focus,
-            'Expected ${fixedEvents.length} but found ${events.length} event '
-            'elements',
-          );
-          ok = false;
-        } else {
-          for (var i = 0; i < events.length; i++) {
-            ok =
-                check(
-                  events[i],
-                  fixedEvents[i],
-                  'dateTime',
-                  fixedSource: fixedSource,
-                  propName: 'event',
-                  pattern: pattern,
-                  context: context,
-                  parent: focus,
-                  partner: _at(partners, i),
-                  fixedPartner: _atFixed(fixedPartners, i),
-                ) &&
-                ok;
-          }
-        }
     }
     return ok;
   }
 
-  /// A repeating part: for a fixed value, the same number of items, each
-  /// matching in order; for a pattern, at least as many, each fixed item
+  /// A repeating element: for a fixed value, the same number of items, each
+  /// matching in order; for a pattern, at least as many, each pattern item
   /// matching one of the instance's.
   bool _list(
-    ObjectNode focus,
-    FhirNode fixed,
+    Node focus,
     String name,
-    String itemType,
-    String fixedSource,
-    bool pattern,
-    String context, {
-    required String Function(int want, int have) count,
-    required String Function(FhirNode item, String issues) notFound,
-  }) {
-    final items = _children(focus, name);
-    final partners = _children(focus, '_$name');
-    final fixedItems = fixed.getChildrenByName(name);
-    final fixedPartners = fixed.getChildrenByName('_$name');
+    List<(Node?, Node?)> items,
+    List<FhirNode> fixedItems,
+    List<FhirNode> fixedPartners,
+    (String, bool, String) args,
+  ) {
+    final (fixedSource, pattern, context) = args;
     if (pattern
         ? items.length < fixedItems.length
         : items.length != fixedItems.length) {
-      report(focus, count(fixedItems.length, items.length));
+      // Terminology_TX_Coding_Count, Fixed_Type_Checks_DT_Address_Line,
+      // _Name_Given and the like: one message, its element named.
+      report(
+        focus,
+        'Expected ${fixedItems.length} but found ${items.length} $name '
+        'elements',
+      );
       return false;
     }
     var ok = true;
@@ -316,16 +270,15 @@ class FixedValues {
       for (var i = 0; i < items.length; i++) {
         ok =
             check(
-              items[i],
+              items[i].$1,
               fixedItems[i],
-              itemType,
               fixedSource: fixedSource,
               propName: name,
               pattern: false,
               context: context,
               parent: focus,
-              partner: _at(partners, i),
-              fixedPartner: _atFixed(fixedPartners, i),
+              partner: items[i].$2,
+              fixedPartner: _at(fixedPartners, i),
             ) &&
             ok;
       }
@@ -335,19 +288,18 @@ class FixedValues {
       final fixedItem = fixedItems[f];
       final issues = <String>[];
       var found = false;
-      for (var i = 0; i < items.length; i++) {
+      for (final (v, p) in items) {
         final errors = <String>[];
         FixedValues((n, m) => errors.add('${n.path}: $m')).check(
-          items[i],
+          v,
           fixedItem,
-          itemType,
           fixedSource: fixedSource,
           propName: name,
           pattern: true,
           context: context,
           parent: focus,
-          partner: _at(partners, i),
-          fixedPartner: _atFixed(fixedPartners, f),
+          partner: p,
+          fixedPartner: _at(fixedPartners, f),
         );
         if (errors.isEmpty) {
           found = true;
@@ -356,29 +308,50 @@ class FixedValues {
         issues.addAll(errors);
       }
       if (!found) {
-        report(focus, notFound(fixedItem, '[${issues.join(', ')}]'));
+        report(focus, _notFound(name, fixedItem, fixedSource, issues));
         ok = false;
       }
     }
     return ok;
   }
 
-  /// The extensions of a fixed value: none in the instance when the fixed
-  /// value has none (unless a pattern, Extension_EXT_Fixed_Banned), else
-  /// the same number, each found by url with the same value
-  /// (Extension_EXT_Count_Mismatch, _Count_NotFound).
+  /// HL7's message for a pattern item not found: TYPE_CHECKS_PATTERN_CC
+  /// (and _CC_US) for a coding, PATTERN_CHECK_STRING for anything else.
+  static String _notFound(
+    String name,
+    FhirNode item,
+    String fixedSource,
+    List<String> issues,
+  ) {
+    final listed = '[${issues.join(', ')}]';
+    if (name == 'coding') {
+      String? part(String n) => _first(item, n)?.primitiveValue;
+      final s = part('system');
+      final c = part('code');
+      final d = part('display');
+      final us = part('userSelected');
+      return us == null
+          ? "The pattern [system $s, code $c, and display '$d'] defined in "
+              'the profile $fixedSource not found. Issues: $listed'
+          : "The pattern [system $s, code $c, display '$d' and userSelected "
+              '$us] defined in the profile $fixedSource not found. '
+              'Issues: $listed';
+    }
+    return 'The pattern [${_render(item)}] defined in the profile '
+        '$fixedSource not found. Issues: $listed';
+  }
+
+  /// The extensions of a value against a fixed or pattern value's: none
+  /// when it has none (unless a pattern), Extension_EXT_Fixed_Banned; for a
+  /// fixed value the same number, Extension_EXT_Count_Mismatch; each found
+  /// by url with the same content, Extension_EXT_Count_NotFound.
   bool _extensions(
     Node focus,
-    Node? holder,
-    FhirNode? fixedHolder,
-    String fixedSource,
-    bool pattern,
-    String context,
+    List<Node> extensions,
+    List<FhirNode> fixedExtensions,
+    (String, bool, String) args,
   ) {
-    final extensions =
-        holder is ObjectNode ? _children(holder, 'extension') : const <Node>[];
-    final fixedExtensions =
-        fixedHolder?.getChildrenByName('extension') ?? const <FhirNode>[];
+    final (fixedSource, pattern, context) = args;
     if (fixedExtensions.isEmpty) {
       if (extensions.isNotEmpty && !pattern) {
         report(
@@ -390,7 +363,7 @@ class FixedValues {
       }
       return true;
     }
-    if (extensions.length != fixedExtensions.length) {
+    if (!pattern && extensions.length != fixedExtensions.length) {
       report(
         focus,
         'Extensions count mismatch: expected ${fixedExtensions.length} but '
@@ -399,14 +372,14 @@ class FixedValues {
       return false;
     }
     var ok = true;
+    final used = <Node>{};
     for (final e in fixedExtensions) {
       final url = e.getChildByName('url')?.primitiveValue;
-      final ex =
-          extensions.whereType<ObjectNode>().where((x) {
-            final u = x.getPropertyNode('url');
-            return u is LiteralNode && u.value == url;
-          }).firstOrNull;
-      if (ex == null) {
+      final candidates = [
+        for (final x in extensions.whereType<ObjectNode>())
+          if (!used.contains(x) && _urlOf(x) == url) x,
+      ];
+      if (candidates.isEmpty) {
         report(
           focus,
           'Extension count mismatch: unable to find extension: $url',
@@ -414,45 +387,109 @@ class FixedValues {
         ok = false;
         continue;
       }
-      final value = e.getChildByName('value');
-      final valueKey =
-          ex.children
-              .map((p) => p.key?.value)
-              .whereType<String>()
-              .where((k) => k.startsWith('value'))
-              .firstOrNull;
-      ok =
-          check(
-            valueKey == null ? null : ex.getPropertyNode(valueKey),
-            value,
-            value?.fhirType ?? 'string',
-            partner: valueKey == null ? null : ex.getPropertyNode('_$valueKey'),
-            fixedSource: fixedSource,
-            propName: 'extension.value',
-            pattern: false,
-            context: context,
-            parent: ex,
-          ) &&
-          ok;
+      bool against(ObjectNode x, FixedValues checker) => checker.check(
+        x,
+        e,
+        fixedSource: fixedSource,
+        propName: 'extension',
+        pattern: pattern,
+        context: context,
+        parent: focus,
+      );
+      final clean = candidates.firstWhere(
+        (x) => against(x, FixedValues((_, _) {})),
+        orElse: () => candidates.first,
+      );
+      used.add(clean);
+      ok = against(clean, this) && ok;
     }
     return ok;
   }
 
-  static bool _isEmpty(FhirNode? node) {
-    if (node == null) return true;
-    if (node.isPrimitive) return node.primitiveValue == null;
-    return node.listChildrenNames().isEmpty;
+  /// The key [holder] gives the element [name] under: the name itself, or
+  /// a choice's typed name (`boundsDuration` for a typed fixed `bounds` of
+  /// type Duration).
+  static String? _keyFor(
+    ObjectNode holder,
+    String name,
+    List<FhirNode> fixedItems,
+  ) {
+    if (holder.getPropertyNode(name) != null ||
+        holder.getPropertyNode('_$name') != null) {
+      return name;
+    }
+    final type = fixedItems.first.fhirType;
+    if (type.isEmpty) return null;
+    final typed = '$name${type[0].toUpperCase()}${type.substring(1)}';
+    if (holder.getPropertyNode(typed) != null ||
+        holder.getPropertyNode('_$typed') != null) {
+      return typed;
+    }
+    return null;
   }
 
-  /// A child of a fixed value; a choice child by its prefix.
-  static FhirNode? _fixedChild(FhirNode fixed, String name) {
+  /// The values of [key] in [holder], each with its `_key` partner; a
+  /// partner alone stands for a value.
+  static List<(Node?, Node?)> _items(ObjectNode holder, String key) {
+    final values = _children(holder, key);
+    final partners = _children(holder, '_$key');
+    final count =
+        values.length > partners.length ? values.length : partners.length;
+    return [
+      for (var i = 0; i < count; i++)
+        (
+          i < values.length ? values[i] : null,
+          i < partners.length && partners[i] is ObjectNode ? partners[i] : null,
+        ),
+    ];
+  }
+
+  /// The element names [fixed] has a value for, partners and extensions
+  /// apart (each is compared with its own). A typed value names a choice
+  /// `valueX`; it is looked up as `value`, which [_keyFor] types.
+  static List<String> _presentNames(FhirNode fixed) => [
+    for (final listed in fixed.listChildrenNames())
+      if (_choiceBase(fixed, listed) case final name
+          when !name.startsWith('_') &&
+              name != 'extension' &&
+              name != 'resourceType' &&
+              name != 'fhir_comments' &&
+              fixed.getChildrenByName(name).isNotEmpty)
+        name,
+  ];
+
+  static String _choiceBase(FhirNode fixed, String name) =>
+      fixed is! JsonNode && name.length > 1 && name.endsWith('X')
+          ? name.substring(0, name.length - 1)
+          : name;
+
+  static bool _isEmpty(FhirNode? node) {
+    if (node == null) return true;
+    if (node.isPrimitive) {
+      if (node.primitiveValue != null) return false;
+      if (node is JsonNode) return true;
+      return node.getChildrenByName('extension').isEmpty &&
+          node.getChildrenByName('id').isEmpty;
+    }
+    return node.listChildrenNames().every(
+      (n) => node.getChildrenByName(n).isEmpty,
+    );
+  }
+
+  static FhirNode? _first(FhirNode fixed, String name) {
     final all = fixed.getChildrenByName(name);
     return all.isEmpty ? null : all.first;
   }
 
-  static Node? _child(ObjectNode node, String name) {
-    final children = _children(node, name);
-    return children.isEmpty ? null : children.first;
+  static FhirNode? _at(List<FhirNode> partners, int i) {
+    if (i >= partners.length) return null;
+    final p = partners[i];
+    return p.isPrimitive ? null : p;
+  }
+
+  static String? _urlOf(ObjectNode extension) {
+    final url = extension.getPropertyNode('url');
+    return url is LiteralNode ? url.value as String? : null;
   }
 
   static List<Node> _children(ObjectNode node, String name) {
@@ -462,7 +499,7 @@ class FixedValues {
     return [value];
   }
 
-  static String? _primitiveOf(Node node) {
+  static String? _primitiveOf(Node? node) {
     if (node is! LiteralNode) return null;
     final value = node.value;
     if (value == null) return null;
@@ -482,17 +519,16 @@ class FixedValues {
     return false;
   }
 
-  /// The [i]th `_name` partner, if it holds anything.
-  static Node? _at(List<Node> partners, int i) {
-    if (i >= partners.length) return null;
-    final p = partners[i];
-    return p is ObjectNode ? p : null;
-  }
-
-  static FhirNode? _atFixed(List<FhirNode> partners, int i) {
-    if (i >= partners.length) return null;
-    final p = partners[i];
-    return p.isPrimitive ? null : p;
+  /// A fixed item as JSON-like text, for a pattern item not found.
+  static String _render(FhirNode node) {
+    if (node is JsonNode) return jsonEncode(node.value);
+    if (node.isPrimitive) return node.primitiveValue ?? '';
+    final parts = [
+      for (final name in node.listChildrenNames())
+        for (final child in node.getChildrenByName(name))
+          '$name: ${_render(child)}',
+    ];
+    return '{${parts.join(', ')}}';
   }
 
   static String _name(Node node) {
@@ -506,120 +542,4 @@ class FixedValues {
   }
 
   static final Node _nowhere = ObjectNode();
-
-  static const _primitives = {
-    'base64Binary',
-    'boolean',
-    'canonical',
-    'code',
-    'date',
-    'dateTime',
-    'decimal',
-    'id',
-    'instant',
-    'integer',
-    'integer64',
-    'markdown',
-    'oid',
-    'positiveInt',
-    'string',
-    'time',
-    'unsignedInt',
-    'uri',
-    'url',
-    'uuid',
-  };
-
-  static const _quantity = [
-    ('value', 'decimal'),
-    ('comparator', 'code'),
-    ('unit', 'string'),
-    ('system', 'uri'),
-    ('code', 'code'),
-  ];
-
-  /// Each type's parts HL7 compares one by one, in its order; the
-  /// repeating parts are in [_lists]. Quantity's profiles (Age, Count,
-  /// Distance, Duration, SimpleQuantity, MoneyQuantity) are Quantity there.
-  static const _fields = <String, List<(String, String)>>{
-    'Quantity': _quantity,
-    'Age': _quantity,
-    'Count': _quantity,
-    'Distance': _quantity,
-    'Duration': _quantity,
-    'SimpleQuantity': _quantity,
-    'MoneyQuantity': _quantity,
-    'Address': [
-      ('use', 'code'),
-      ('text', 'string'),
-      ('city', 'string'),
-      ('state', 'string'),
-      ('country', 'string'),
-      ('postalCode', 'string'),
-    ],
-    'ContactPoint': [
-      ('system', 'code'),
-      ('value', 'string'),
-      ('use', 'code'),
-      ('period', 'Period'),
-    ],
-    'Attachment': [
-      ('contentType', 'code'),
-      ('language', 'code'),
-      ('data', 'base64Binary'),
-      ('url', 'url'),
-      ('size', 'unsignedInt'),
-      ('hash', 'base64Binary'),
-      ('title', 'string'),
-    ],
-    'Identifier': [
-      ('use', 'code'),
-      ('type', 'CodeableConcept'),
-      ('system', 'uri'),
-      ('value', 'string'),
-      ('period', 'Period'),
-      ('assigner', 'Reference'),
-    ],
-    'Coding': [
-      ('system', 'uri'),
-      ('version', 'string'),
-      ('code', 'code'),
-      ('display', 'string'),
-      ('userSelected', 'boolean'),
-    ],
-    'HumanName': [
-      ('use', 'code'),
-      ('text', 'string'),
-      ('period', 'Period'),
-    ],
-    'CodeableConcept': [('text', 'string')],
-    'Timing': [],
-    'Period': [
-      ('start', 'dateTime'),
-      ('end', 'dateTime'),
-    ],
-    'Range': [
-      ('low', 'Quantity'),
-      ('high', 'Quantity'),
-    ],
-    'Ratio': [
-      ('numerator', 'Quantity'),
-      ('denominator', 'Quantity'),
-    ],
-    'SampledData': [
-      ('origin', 'Quantity'),
-      ('period', 'decimal'),
-      ('factor', 'decimal'),
-      ('lowerLimit', 'decimal'),
-      ('upperLimit', 'decimal'),
-      ('dimensions', 'positiveInt'),
-      ('data', 'string'),
-    ],
-    'Reference': [
-      ('reference', 'string'),
-      ('type', 'uri'),
-      ('identifier', 'Identifier'),
-      ('display', 'string'),
-    ],
-  };
 }
