@@ -1,5 +1,18 @@
 # fhir_validation
 
+## [0.13.8]
+
+- One FHIRPath engine per validation, not one per constraint, as HL7's
+  InstanceValidator holds one `fpe` made in its constructor
+  (hapifhir/org.hl7.fhir.core 89a4df6d). Each constraint built a new
+  FHIRPath context before, which reread the StructureDefinitions. On 60
+  R4B examples the run took 45.1 and 44.7 s before, 18.0 and 18.0 s
+  after, with byte-identical output; over all 3,022 R4B core examples no
+  error was added or removed (2,526 clean, 496 with errors).
+- Requires fhir_path ^0.15.8: 0.15.7 keeps its list of StructureDefinitions,
+  and 0.15.8 applies value set filters to `memberOf` (the same 3,022
+  examples gave the same results on 0.15.7 and 0.15.8).
+
 ## [0.13.7]
 
 - A primitive's value and its `_name` part are checked as one element,
