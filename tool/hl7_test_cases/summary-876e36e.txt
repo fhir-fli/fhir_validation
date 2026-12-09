@@ -1,0 +1,60 @@
+steps in the run: 1473
+run: 1000; threw: 0
+  not run: format xml: 325
+  not run: FHIR 3.0: 47
+  not run: matchetype step: 39
+  not run: logical-model step: 21
+  not run: use-test false: 17
+  not run: profile not found http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/ShareableViewDefinition: 3
+  not run: profile not found mycommunication.structureDefinition.xml: 2
+  not run: profile not found jv-patient-profile-res.xml: 2
+  not run: format txt: 2
+  not run: format fml: 2
+  not run: format ndjson: 1
+  not run: FHIR 1.4: 1
+  not run: profile not found medstmt-ips-profile.xml: 1
+  not run: profile not found patient-min-profile-none.xml: 1
+  not run: profile not found patient-min-profile-none1.xml: 1
+  not run: profile not found patient-min-profile-fixed.xml: 1
+  not run: profile not found patient-min-profile-fixed1.xml: 1
+  not run: profile not found patient-min-profile-pattern.xml: 1
+  not run: profile not found patient-min-profile-pattern1.xml: 1
+  not run: profile not found profile-patient-au.xml: 1
+  not run: profile not found bp-profile.xml: 1
+  not run: profile not found tp-root-patient.xml: 1
+  not run: format jwt: 1
+
+     version   run  agree  missed falseflag  agree%
+         4.0   685    482     167        36   70.4%
+         4.3     9      3       3         3   33.3%
+         5.0   306    217      63        26   70.9%
+
+       suite   run  agree  missed falseflag  agree%
+         api    11      4       6         1   36.4%
+      bundle    28     14      14         0   50.0%
+        dsig    21     18       2         1   85.7%
+  extensions    25     14       1        10   56.0%
+         fmt    22     20       2         0   90.9%
+     general   151    118      25         8   78.1%
+  invariants    11      9       1         1   81.8%
+       json5     8      6       0         2   75.0%
+  matchetype    41     37       0         4   90.2%
+     measure    27     21       6         0   77.8%
+package-versioning    12      6       6         0   50.0%
+     profile   212    156      30        26   73.6%
+questionnaire   101     34      67         0   33.7%
+  references    26     20       5         1   76.9%
+     scoring     1      1       0         0  100.0%
+          sd    36     17      19         0   47.2%
+    security     4      3       1         0   75.0%
+         shc     9      7       2         0   77.8%
+          tx   118     74      38         6   62.7%
+ tx-advanced     5      2       3         0   40.0%
+tx-knowledge    95     94       1         0   98.9%
+          v2     4      4       0         0  100.0%
+       xhtml    19     15       4         0   78.9%
+        xver    13      8       0         5   61.5%
+
+HL7 invalid: 438; we also call invalid: 205
+  missed where every HL7 error came from a terminology server: 18
+HL7 valid: 562; we also call valid: 497
