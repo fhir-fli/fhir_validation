@@ -1377,20 +1377,41 @@ class _Walker {
   }
 
   /// The contexts of extension [definition], with HL7's fixContexts
-  /// adjustments: the regex extension also on ElementDefinition.type.
-  /// (Its other adjustments rewrite only the stored context, which it then
-  /// does not read back, or apply to R5.)
+  /// adjustments, which it applies to the list it returns: the fhir-type
+  /// extension's first context becomes ElementDefinition.type; the regex
+  /// extension is also allowed on ElementDefinition.type; the
+  /// normative-version extension's first context, and before FHIR 4.6 the
+  /// capabilitystatement-expectation and -prohibited extensions', become
+  /// Element (this is R4B).
   static List<(String?, String?)> _fixContexts(
     String url,
     FhirNode definition,
-  ) => [
-    for (final c in definition.getChildrenByName('context'))
-      (
-        c.getChildByName('type')?.primitiveValue,
-        c.getChildByName('expression')?.primitiveValue,
-      ),
-    if (url == _regexUrl) ('element', 'ElementDefinition.type'),
-  ];
+  ) {
+    final contexts = [
+      for (final c in definition.getChildrenByName('context'))
+        (
+          c.getChildByName('type')?.primitiveValue,
+          c.getChildByName('expression')?.primitiveValue,
+        ),
+    ];
+    void setFirst(String expression) {
+      if (contexts.isNotEmpty) {
+        contexts[0] = (contexts[0].$1, expression);
+      }
+    }
+
+    switch (url) {
+      case 'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type':
+        setFirst('ElementDefinition.type');
+      case _regexUrl:
+        contexts.add(('element', 'ElementDefinition.type'));
+      case 'http://hl7.org/fhir/StructureDefinition/structuredefinition-normative-version':
+      case 'http://hl7.org/fhir/StructureDefinition/capabilitystatement-expectation':
+      case 'http://hl7.org/fhir/StructureDefinition/capabilitystatement-prohibited':
+        setFirst('Element');
+    }
+    return contexts;
+  }
 
   /// checkConformsToProfile: an element context inside a profile
   /// (`url#path`) holds when the resource is that profile's type and
