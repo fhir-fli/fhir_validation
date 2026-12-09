@@ -1113,7 +1113,8 @@ class ProfilePathProcessor {
         0,
         extProfileElement,
       );
-      final firstTypeSd = await pu.fetchStructureDefinition(firstTypeProfile);
+      var firstTypeSd = await pu.fetchStructureDefinition(firstTypeProfile);
+      firstTypeSd ??= await pu.xverDefinitionOrThrow(firstTypeProfile, webUrl);
       if (firstTypeSd != null) {
         if (!pu.isGenerating(firstTypeSd) &&
             !await pu.isMatchingType(

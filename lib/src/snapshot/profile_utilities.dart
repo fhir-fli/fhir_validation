@@ -2,10 +2,11 @@
 // (org.hl7.fhir.r5.conformance.profile, hapifhir/org.hl7.fhir.core
 // 0d7ce714): generateSnapshot and the helpers ProfilePathProcessor calls.
 // Method names follow the Java so each can be read against it. Rendering,
-// user data kept only for rendering, and the cross-version extension
-// manager (xver) are not ported. Checked by tool/snapshot_cases against
+// and user data kept only for rendering are not ported. Checked by tool/snapshot_cases against
 // HL7's snapshot-generation suite (240 tests) and against the snapshots
 // HL7 publishes.
+import 'package:fhir_path/fhir_path.dart'
+    show ExpressionNode, ExpressionNodeKind, FHIRPathEngine, FpOperation;
 import 'package:fhir_validation/src/snapshot/ed.dart';
 import 'package:fhir_validation/src/snapshot/mapping_assistant.dart';
 import 'package:fhir_validation/src/snapshot/messages.dart';
@@ -13,6 +14,7 @@ import 'package:fhir_validation/src/snapshot/path_processor.dart';
 import 'package:fhir_validation/src/snapshot/preprocessor.dart';
 import 'package:fhir_validation/src/snapshot/sort_differential.dart';
 import 'package:fhir_validation/src/snapshot/type_profile_root_merger.dart';
+import 'package:fhir_validation/src/snapshot/xver.dart';
 
 /// HL7's ExtensionDefinitions.EXT_PROFILE_ELEMENT.
 const extProfileElement =
@@ -269,6 +271,13 @@ class SnapshotMessage {
   String toString() => '${severity.name} @ $path: $message';
 }
 
+// HL7's StructureDefinition.generatingSnapshot and generatedSnapshot:
+// flags on the object, seen by every ProfileUtilities and the context
+final Expando<bool> _generatingSnapshot = Expando('generatingSnapshot');
+final Expando<bool> _generatedSnapshot = Expando('generatedSnapshot');
+// UserDataNames.SNAPSHOT_regeneration_tracker
+final Expando<bool> _regenerationTracker = Expando('regenerationTracker');
+
 /// The definitions snapshot generation reads (HL7's IWorkerContext).
 abstract class SnapshotContext {
   /// The FHIR version, e.g. `5.0.0`.
@@ -289,11 +298,21 @@ abstract class SnapshotContext {
   /// fetchTypeDefinitionRaw: no snapshot is generated).
   Json? fetchTypeDefinitionRaw(String typeName);
 
+  /// The FHIRPath engine snapshot generation parses constraints with (HL7's
+  /// ProfileUtilities fpe). One engine, kept: generation toggles its
+  /// allowUnknownFunctions while it reads a constraint.
+  Future<FHIRPathEngine> get fhirPathEngine;
+
   /// The web page path of [sd] (HL7's getWebPath), or null.
   String? webPath(Json sd);
 
   /// The web root of [sd]'s package (HL7's render_webroot), or null.
   String? webRoot(Json sd);
+
+  /// The text of the package file [key] from a loaded package's `other`
+  /// folder (HL7's getBinaryForKey), or null. The cross-version extension
+  /// manager reads `xver-paths-<version>.json` through it.
+  String? binaryForKey(String key) => null;
 }
 
 /// HL7's ElementDefinitionResolution: an element and its source.
@@ -410,8 +429,6 @@ class ProfileUtilities {
   /// (SNAPSHOT_ORIGINAL_MARKDOWN), by element and field.
   final Expando<Map<String, String>> originalMarkdown = Expando();
 
-  final Set<Json> _generating = Set.identity();
-  final Set<Json> _generated = Set.identity();
   final List<String?> _snapshotStack = [];
   final List<Json> _obligationProfiles = [];
   String? _defWebRoot;
@@ -423,7 +440,7 @@ class ProfileUtilities {
   List<String> suppressedMappings = [];
 
   /// Whether [sd]'s snapshot is being generated.
-  bool isGenerating(Json sd) => _generating.contains(sd);
+  bool isGenerating(Json sd) => _generatingSnapshot[sd] ?? false;
 
   /// HL7's addMessage: an error throws when [wantThrowExceptions].
   void addMessage(
@@ -453,8 +470,9 @@ class ProfileUtilities {
           ? '${sd['url']}|${sd['version']}'
           : (sd['url'] as String? ?? '');
 
-  /// HL7's findProfile: the StructureDefinition [ref] names.
-  Future<Json?> findProfile(String? ref) async {
+  /// The StructureDefinition [ref] names, from the context only (HL7's
+  /// context.fetchResource(StructureDefinition.class, ...)).
+  Future<Json?> fetchStructureDefinition(String? ref) async {
     if (ref == null) return null;
     var url = ref;
     if (url.contains('#')) url = url.substring(0, url.indexOf('#'));
@@ -462,38 +480,103 @@ class ProfileUtilities {
     if (sd == null || sd['resourceType'] != 'StructureDefinition') {
       return null;
     }
+    // SimpleWorkerContext.fetchResource: a StructureDefinition comes back
+    // with its snapshot generated
+    await _contextGenerate(sd);
     return sd;
   }
 
-  /// The StructureDefinition [url], or null.
-  Future<Json?> fetchStructureDefinition(String url) => findProfile(url);
+  /// BaseWorkerContext.generateSnapshot(sd, breadcrumb): generates [sd]'s
+  /// snapshot unless that was done; a failure is logged by HL7 and passed
+  /// over, here too.
+  Future<void> _contextGenerate(Json sd) async {
+    if (_generatedSnapshot[sd] ?? false) return;
+    if (isGenerating(sd)) {
+      throw StateError(
+        'Attempt to fetch the profile ${versionedUrl(sd)} while generating '
+        'the snapshot for it',
+      );
+    }
+    try {
+      await contextGenerateSnapshot(sd);
+    } on Object {
+      // HL7: "not sure what to do in this case?" - logged
+    }
+  }
+
+  /// HL7's findProfile: the StructureDefinition [ref] names; failing that,
+  /// a cross-version extension definition, its snapshot generated.
+  Future<Json?> findProfile(String? ref) async {
+    if (ref == null) return null;
+    var sd = await fetchStructureDefinition(ref);
+    if (sd == null) {
+      var u = ref.contains('#') ? ref.substring(0, ref.indexOf('#')) : ref;
+      if (u.contains('|')) u = u.substring(0, u.indexOf('|'));
+      if (xver.status(u) == XVerExtensionStatus.valid) {
+        sd = xver.getDefinition(u);
+        if (sd != null && !hasSnapshot(sd)) {
+          await contextGenerateSnapshot(sd);
+        }
+      }
+    }
+    return sd;
+  }
+
+  XVerExtensionManager? _xver;
+
+  /// HL7's getXver: the cross-version extension manager, made on first use.
+  XVerExtensionManager get xver => _xver ??= XVerExtensionManager(context);
+
+  /// HL7's getWebPath on a StructureDefinition: the context's, or the one
+  /// the cross-version manager gave a definition it made.
+  String? webPathOf(Json sd) => xverWebPath[sd] ?? context.webPath(sd);
+
+  /// HL7's switch over the cross-version status where a missing profile is
+  /// an error: the definition when [url] is a valid cross-version
+  /// extension, its snapshot generated against Extension, else null when
+  /// [url] is not one; throws for a bad one.
+  Future<Json?> xverDefinitionOrThrow(String url, String? webUrl) async {
+    if (!xver.matchingUrl(url)) return null;
+    switch (xver.status(url)) {
+      case XVerExtensionStatus.badVersion:
+        throw DefinitionException(
+          'Reference to invalid version in extension url $url',
+        );
+      case XVerExtensionStatus.invalid:
+        throw DefinitionException('Reference to invalid extension $url');
+      case XVerExtensionStatus.unknown:
+        throw DefinitionException('Reference to unknown extension $url');
+      case XVerExtensionStatus.notAllowed:
+        return null;
+      case XVerExtensionStatus.valid:
+        final sd = xver.getDefinition(url)!;
+        await generateSnapshot(
+          (await fetchTypeDefinition('Extension'))!,
+          sd,
+          sd['url'] as String?,
+          webUrl,
+          sd['name'] as String?,
+        );
+        return sd;
+    }
+  }
 
   /// HL7's fetchTypeDefinition: the type's definition, its snapshot
   /// generated if it has none (BaseWorkerContext.generateSnapshot).
   Future<Json?> fetchTypeDefinition(String typeName) async {
-    Json? sd;
-    if (isAbsoluteUrl(typeName)) sd = await findProfile(typeName);
-    sd ??= context.fetchTypeDefinitionRaw(typeName);
-    if (sd != null && !_generated.contains(sd) && !hasSnapshot(sd)) {
-      if (isGenerating(sd)) {
-        throw DefinitionException(
-          'Attempt to fetch the profile ${versionedUrl(sd)} while generating '
-          'the snapshot for it',
-        );
-      }
-      try {
-        await contextGenerateSnapshot(sd);
-      } on Object {
-        // HL7 logs and goes on
-      }
+    if (isAbsoluteUrl(typeName)) {
+      final res = await fetchStructureDefinition(typeName);
+      if (res != null) return res;
     }
+    final sd = context.fetchTypeDefinitionRaw(typeName);
+    if (sd != null) await _contextGenerate(sd);
     return sd;
   }
 
   /// HL7's ContextUtilities.generateSnapshot: makes [p]'s snapshot from its
   /// base, as the worker context does for a profile that has none.
   Future<void> contextGenerateSnapshot(Json p) async {
-    if (!hasSnapshot(p)) {
+    if (!hasSnapshot(p) || _isProfileNeedsRegenerate(p)) {
       final baseUrl = p['baseDefinition'] as String?;
       if (baseUrl == null) {
         throw DefinitionException(
@@ -503,7 +586,7 @@ class ProfileUtilities {
           ]),
         );
       }
-      final sd = await findProfile(baseUrl);
+      final sd = await fetchStructureDefinition(baseUrl);
       if (sd == null) {
         throw DefinitionException(
           formatMessage('PROFILE___BASE__COULD_NOT_BE_RESOLVED', [
@@ -527,7 +610,7 @@ class ProfileUtilities {
       for (final err in errors) {
         msgs.add(
           SnapshotMessage(
-            context.webPath(p) ?? '',
+            webPathOf(p) ?? '',
             'Error sorting Differential: $err',
             SnapshotSeverity.error,
           ),
@@ -561,13 +644,26 @@ class ProfileUtilities {
         );
       }
     }
-    _generated.add(p);
+    _generatedSnapshot[p] = true;
+  }
+
+  /// HL7's isProfileNeedsRegenerate: SDC's QuestionnaireResponse profile
+  /// is generated again, once.
+  bool _isProfileNeedsRegenerate(Json p) {
+    final needs =
+        _regenerationTracker[p] == null &&
+        p['url'] ==
+            'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaireresponse';
+    if (needs) _regenerationTracker[p] = true;
+    return needs;
   }
 
   /// Generates [sd]'s snapshot from its base, as ProfilePathProcessor does
   /// for a type profile that has none.
   Future<void> generateSnapshotFor(Json sd, String? webUrl) async {
-    final base = await findProfile(sd['baseDefinition'] as String?);
+    final base = await fetchStructureDefinition(
+      sd['baseDefinition'] as String?,
+    );
     if (base == null) {
       throw DefinitionException(
         formatMessage('UNABLE_TO_FIND_BASE__FOR_', [
@@ -656,7 +752,7 @@ class ProfileUtilities {
         );
       }
       _checkNotGenerating(sdb, 'an extension base');
-      final wp = context.webPath(sdb);
+      final wp = webPathOf(sdb);
       await generateSnapshot(
         sdb,
         base,
@@ -676,7 +772,7 @@ class ProfileUtilities {
         ),
       );
     }
-    _generating.add(derived);
+    _generatingSnapshot[derived] = true;
     _snapshotStack.add(derived['url'] as String?);
     final oldMappings = mappings;
     try {
@@ -729,7 +825,7 @@ class ProfileUtilities {
           baseSnapshot,
           result,
         );
-        _checkGroupConstraints(derived);
+        await _checkGroupConstraints(derived);
         if (derived['derivation'] == 'specialization') {
           var i = 0;
           for (final e in diff) {
@@ -928,7 +1024,7 @@ class ProfileUtilities {
       }
     } finally {
       mappings = oldMappings;
-      _generating.remove(derived);
+      _generatingSnapshot[derived] = false;
       _snapshotStack.remove(derived['url']);
     }
     if (base['version'] != null) {
@@ -936,7 +1032,7 @@ class ProfileUtilities {
         'valueString': base['version'],
       });
     }
-    _generated.add(derived);
+    _generatedSnapshot[derived] = true;
   }
 
   static String _extractBaseUrl(String url) {
@@ -1367,28 +1463,26 @@ class ProfileUtilities {
     return sd != null && type.length == 1 && sd['type'] == type[0].code;
   }
 
-  void _checkGroupConstraints(Json derived) {
+  Future<void> _checkGroupConstraints(Json derived) async {
     final toRemove = <Json>[];
     final snapshot = snapshotOf(derived);
     for (final element in snapshot) {
       if (!toRemove.contains(element) &&
           !element.hasSlicing &&
           element.max != '0') {
-        _checkForChildrenInGroup(derived, toRemove, element);
+        await _checkForChildrenInGroup(derived, toRemove, element);
       }
     }
     snapshot.removeWhere(toRemove.contains);
   }
 
-  void _checkForChildrenInGroup(
+  Future<void> _checkForChildrenInGroup(
     Json derived,
     List<Json> toRemove,
     Json element,
-  ) {
-    // HL7's readChoices reads the elementdefinition-choice-group extension
-    final groups = _readChoices(element);
-    if (groups.isEmpty) return;
+  ) async {
     final children = _getChildren(derived, element);
+    final groups = await _readChoices(element, children);
     for (final group in groups) {
       String? mandated;
       final names = <String>{};
@@ -1418,23 +1512,74 @@ class ProfileUtilities {
     }
   }
 
-  List<List<String>> _readChoices(Json element) {
-    final res = <List<String>>[];
-    for (final ext in extensionsOf(element)) {
-      if (ext['url'] !=
-          'http://hl7.org/fhir/tools/StructureDefinition/elementdefinition-choice-group') {
-        continue;
+  /// HL7's readChoices: the choice groups [element]'s constraints define
+  /// over [children].
+  Future<List<List<String>>> _readChoices(
+    Json element,
+    List<Json> children,
+  ) async {
+    final result = <List<String>>[];
+    for (final c in listOf(element, 'constraint')) {
+      final grp = await processConstraint(children, c);
+      if (grp != null) result.add(grp);
+    }
+    return result;
+  }
+
+  /// HL7's processConstraint: when [c] reads `(a | b | ...).count() = 1`
+  /// (or `<= 1`) over names that are all children, at least two of them
+  /// allowed, the names; otherwise null. The FHIRPath is parsed with
+  /// unknown functions allowed, as HL7 does.
+  Future<List<String>?> processConstraint(List<Json> children, Json c) async {
+    final expression = c['expression'];
+    if (expression is! String) return null;
+    final fpe = await context.fhirPathEngine;
+    fpe.allowUnknownFunctions = true;
+    ExpressionNode expr;
+    try {
+      expr = fpe.parse(expression);
+    } catch (_) {
+      fpe.allowUnknownFunctions = false;
+      return null;
+    }
+    fpe.allowUnknownFunctions = false;
+    if (expr.kind != ExpressionNodeKind.group ||
+        expr.opNext == null ||
+        !(expr.operation == FpOperation.Equals ||
+            expr.operation == FpOperation.LessOrEqual)) {
+      return null;
+    }
+    var n1 = expr.group;
+    final n2 = expr.opNext!;
+    if (n2.kind != ExpressionNodeKind.constant ||
+        n2.inner != null ||
+        n2.opNext != null ||
+        n2.constant?.primitiveValue != '1') {
+      return null;
+    }
+    final elements = <String>[];
+    while (n1 != null) {
+      if (n1.kind != ExpressionNodeKind.name || n1.inner != null) return null;
+      elements.add(n1.name!);
+      if (n1.operation == null || n1.operation == FpOperation.Union) {
+        n1 = n1.opNext;
+      } else {
+        return null;
       }
-      final group = <String>[];
-      for (final sub in listOf(ext, 'extension')) {
-        if (sub['url'] == 'element') {
-          final v = extensionValue(sub);
-          if (v != null) group.add(v);
+    }
+    var total = 0;
+    for (final n in elements) {
+      var found = false;
+      for (final child in children) {
+        if (n == tail(child.path)) {
+          found = true;
+          if (child.max != '0') total++;
         }
       }
-      res.add(group);
+      if (!found) return null;
     }
-    return res;
+    if (total <= 1) return null;
+    return elements;
   }
 
   List<Json> _getChildren(Json derived, Json element) {
@@ -1814,7 +1959,7 @@ class ProfileUtilities {
 
   /// HL7's getWebUrl.
   String? getWebUrl(Json dt, String? webUrl) {
-    final url = context.webPath(dt);
+    final url = webPathOf(dt);
     if (url != null) {
       final i = url.lastIndexOf('/');
       return i < 1 ? _defWebRoot : url.substring(0, i + 1);
@@ -2966,7 +3111,9 @@ class ProfileUtilities {
     }
     final st = source.types;
     if (profile == null && st.isNotEmpty && st[0].hasProfile) {
-      profile = await findProfile(st[0].profiles[0]);
+      final pu = st[0].profiles[0];
+      profile = await findProfile(pu);
+      profile ??= await xverDefinitionOrThrow(pu, context.specUrl);
       if (profile != null &&
           profile['type'] != 'Extension' &&
           profile['kind'] != 'resource' &&

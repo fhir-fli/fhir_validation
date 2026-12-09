@@ -19,7 +19,7 @@ dependencies:
   characters: ^1.4.0
   collection: ^1.19.1
   fhir_node: ^0.6.2
-  fhir_path: ^0.15.9
+  fhir_path: ^0.15.11
   http: ^1.6.0
 
 dev_dependencies:

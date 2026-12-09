@@ -122,8 +122,29 @@ const _canonicalTypes = {
 
 class _Context extends SnapshotContext {
   final Map<String, List<Json>> _byUrl = {};
-  final Map<String, Json> _types = {};
+  // TypeManager: every non-constraint StructureDefinition by type name
+  // (and by the tail of an absolute type), and those in the FHIR
+  // namespace, which settle a name more than one definition has
+  final Map<String, Set<Json>> _typeDefinitions = {};
+  final Map<String, Set<Json>> _fhirTypeDefinitions = {};
   final Expando<String> _webPath = Expando();
+
+  /// Each loaded package's `other` folder, by file name (HL7's binaries:
+  /// a later package's file replaces an earlier one's).
+  final Map<String, String> binaries = {};
+
+  // ProfileUtilities makes its own engine over the context when it is
+  // given none (new FHIRPathEngine(context, this)), as HL7's test does
+  @override
+  late final Future<FHIRPathEngine> fhirPathEngine = FHIRPathEngine.create(
+    FhirWorkerContext(binding: r5Validation.pathBinding),
+  );
+
+  @override
+  String? binaryForKey(String key) {
+    final path = binaries[key];
+    return path == null ? null : File(path).readAsStringSync();
+  }
 
   @override
   String get version => '5.0.0';
@@ -134,9 +155,10 @@ class _Context extends SnapshotContext {
 
   @override
   late final List<String> resourceNames = [
-    for (final sd in _types.values)
-      if (sd['kind'] == 'resource' && sd['derivation'] == 'specialization')
-        sd['type'] as String,
+    for (final set in _fhirTypeDefinitions.values)
+      for (final sd in set)
+        if (sd['kind'] == 'resource' && sd['derivation'] == 'specialization')
+          sd['type'] as String,
   ];
 
   void cache(Json r, {String? webPath}) {
@@ -145,14 +167,52 @@ class _Context extends SnapshotContext {
     if (webPath != null) _webPath[r] = webPath;
     final list = _byUrl.putIfAbsent(url, () => []);
     final v = r['version'];
+    for (final old in list.where((x) => x['version'] == v)) {
+      _unsee(old);
+    }
     list
       ..removeWhere((x) => x['version'] == v)
       ..add(r);
-    if (r['resourceType'] == 'StructureDefinition' &&
-        url == 'http://hl7.org/fhir/StructureDefinition/${r['type']}' &&
-        r['derivation'] != 'constraint') {
-      _types[r['type'] as String] = r;
+    if (r['resourceType'] == 'StructureDefinition') _see(r);
+  }
+
+  /// TypeManager.see.
+  void _see(Json sd) {
+    if (sd['derivation'] == 'constraint') return;
+    final type = sd['type'];
+    if (type is! String) return;
+    _typeDefinitions.putIfAbsent(type, Set.identity).add(sd);
+    if ((sd['url'] as String).startsWith(
+      'http://hl7.org/fhir/StructureDefinition/',
+    )) {
+      _fhirTypeDefinitions.putIfAbsent(type, Set.identity).add(sd);
     }
+    if (ProfileUtilities.isAbsoluteUrl(type)) {
+      final tail = type.substring(type.lastIndexOf('/') + 1);
+      _typeDefinitions.putIfAbsent(tail, Set.identity).add(sd);
+    }
+  }
+
+  /// A replaced definition leaves the type maps, as a reload would.
+  void _unsee(Json sd) {
+    for (final set in _typeDefinitions.values) {
+      set.remove(sd);
+    }
+    for (final set in _fhirTypeDefinitions.values) {
+      set.remove(sd);
+    }
+  }
+
+  /// TypeManager.fetchTypeDefinition (the master-package tie-break does
+  /// not arise: this context loads no master package).
+  Json? _fetchTypeDefinition(String typeName) {
+    final types = _typeDefinitions[typeName];
+    if (types == null || types.isEmpty) return null;
+    if (types.length == 1) return types.first;
+    final fhir = _fhirTypeDefinitions[typeName];
+    if (fhir == null || fhir.isEmpty) return null;
+    if (fhir.length == 1) return fhir.first;
+    throw StateError('Ambiguous type $typeName ($fhir)');
   }
 
   bool has(String url, String? version) =>
@@ -191,9 +251,15 @@ class _Context extends SnapshotContext {
   }
 
   @override
-  Json? fetchTypeDefinitionRaw(String typeName) =>
-      _types[typeName] ??
-      (ProfileUtilities.isAbsoluteUrl(typeName) ? fetch(typeName) : null);
+  Json? fetchTypeDefinitionRaw(String typeName) {
+    if (ProfileUtilities.isAbsoluteUrl(typeName)) {
+      final res = fetch(typeName);
+      if (res != null && res['resourceType'] == 'StructureDefinition') {
+        return res;
+      }
+    }
+    return _fetchTypeDefinition(typeName);
+  }
 
   @override
   String? webPath(Json sd) => _webPath[sd];
@@ -268,6 +334,13 @@ void _loadPackage(_Context ctx, _Pkg p, IOSink log) {
     _packageOf[r] = p.id.split('#').first;
     ctx.cache(r, webPath: _resourcePath(p, r));
     n++;
+  }
+  // SimpleWorkerContext.loadFromPackageInt: every file in "other"
+  final other = Directory('${dir.path}/other');
+  if (other.existsSync()) {
+    for (final f in other.listSync()) {
+      if (f is File) ctx.binaries[f.path.split('/').last] = f.path;
+    }
   }
   log.writeln('# loaded ${p.id}: $n resources');
 }
