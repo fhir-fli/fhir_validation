@@ -1368,13 +1368,16 @@ class _Walker {
       }
     }
     if (!ok) {
+      // extensionUrlVersioned: the url, then " v" and the version.
+      final version = definition.getChildByName('version')?.primitiveValue;
+      final named = version == null ? url : '$url v$version';
       _error(
         extension,
         isModifier
-            ? 'The modifier extension $url is not allowed to be used at this '
+            ? 'The modifier extension $named is not allowed to be used at this '
                 'point (this element is [${plist.join(', ')}]; allowed = '
                 '${contexts.join(', ')})'
-            : 'The extension $url is not allowed to be used at this point '
+            : 'The extension $named is not allowed to be used at this point '
                 '(this element is [${plist.join(', ')}]; allowed for this '
                 'version = ${contexts.join(', ')})',
         null,

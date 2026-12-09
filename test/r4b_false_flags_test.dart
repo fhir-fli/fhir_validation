@@ -747,12 +747,12 @@ void main() {
         ],
       });
       const first =
-          'Patient.name[0].extension[0]: The extension $maiden is not allowed '
-          'to be used at this point (this element is [HumanName, '
+          'Patient.name[0].extension[0]: The extension $maiden v4.3.0 is not '
+          'allowed to be used at this point (this element is [HumanName, '
           'Patient.name]; allowed for this version = e:Patient)';
       const second =
-          'Patient.name[0].extension[1]: The extension $ownPrefix is not '
-          'allowed to be used at this point (this element is [HumanName, '
+          'Patient.name[0].extension[1]: The extension $ownPrefix v4.3.0 is '
+          'not allowed to be used at this point (this element is [HumanName, '
           'Patient.name]; allowed for this version = e:HumanName.family)';
       expect(contextErrors(r), [first, second]);
     });
