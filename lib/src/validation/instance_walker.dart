@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 import 'package:fhir_node/fhir_node.dart';
-import 'package:fhir_path/fhir_path.dart' show typeCodeCanonical;
+import 'package:fhir_path/fhir_path.dart'
+    show FHIRPathEngine, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
 
 /// The checks one walk of an instance makes.
@@ -188,6 +189,7 @@ class _Walker {
         .._extensionDefinitions.addAll(_extensionDefinitions)
         .._valueSets.addAll(_valueSets)
         .._sliceTests = _sliceTests
+        .._engines = _engines
         .._extensionOf = _extensionOf
         .._isExtension = _isExtension;
 
@@ -203,6 +205,17 @@ class _Walker {
 
   /// The test for each slice, built once per run.
   late SliceTests _sliceTests = SliceTests(definitionsAt);
+
+  /// The one FHIRPath engine of the run (validate_invariant.dart
+  /// engineFor), shared by every walker of the run and made when a
+  /// constraint is first evaluated.
+  _Engine _engines = _Engine();
+
+  Future<FHIRPathEngine>? get _engine => switch (model) {
+    final ValidationModel<FhirNode> m =>
+      _engines.engine ??= engineFor(m, cache),
+    null => null,
+  };
 
   Future<void> resource(
     ObjectNode node, {
@@ -304,6 +317,7 @@ class _Walker {
       element: element,
       results: results,
       resourceCache: cache,
+      engine: _engine,
       root: root,
       elements: definitions.elements,
     );
@@ -603,6 +617,7 @@ class _Walker {
             element: definition,
             results: results,
             resourceCache: cache,
+            engine: _engine,
             root: root,
             elements: definitions.elements,
           );
@@ -644,6 +659,7 @@ class _Walker {
       element: element,
       results: results,
       resourceCache: cache,
+      engine: _engine,
       root: root,
       elements: definitions.elements,
       partner: partner,
@@ -1540,6 +1556,7 @@ class _Walker {
             !await evaluatesTrue(
               model: model,
               resourceCache: cache,
+              engine: _engine,
               node: item,
               element: slicer,
               expression: expression,
@@ -1600,7 +1617,8 @@ class _Walker {
     final walker =
         _Walker(model, cache, root, scratch, checks)
           .._types.addAll(_types)
-          .._sliceTests = _sliceTests;
+          .._sliceTests = _sliceTests
+          .._engines = _engines;
     final isResource = node.children.any(
       (p) => p.key?.value == 'resourceType',
     );
@@ -2104,3 +2122,8 @@ const _buildExtensions = {
   'http://hl7.org/fhir/build/StructureDefinition/template',
   'http://hl7.org/fhir/StructureDefinition/elementdefinition-bindingName',
 };
+
+/// The FHIRPath engine one run shares, once made.
+class _Engine {
+  Future<FHIRPathEngine>? engine;
+}
