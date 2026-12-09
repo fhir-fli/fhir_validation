@@ -29,5 +29,7 @@ dev_dependencies:
   # a cache may hold in place of JSON ones.
   fhir_r4: ^0.15.1
   fhir_r4_validation: ^0.15.0
+  # The R5 model, for HL7's validator test suite (tool/hl7_test_cases).
+  fhir_r5_validation: ^0.15.1
   test: ^1.29.0
   very_good_analysis: ^10.1.0
