@@ -776,7 +776,7 @@ void main() {
   group('a fixed or pattern value of a complex type', () {
     // HL7's InstanceValidator.checkFixedValue (hapifhir/org.hl7.fhir.core
     // 89a4df6d), messages from its Messages.properties. Only primitive
-    // fixed and pattern values were checked before 0.13.11. The profiles
+    // fixed and pattern values were checked before 0.13.12. The profiles
     // are the R4B core ones in test/fixtures/r4b: cholesterol fixes
     // Observation.code and referenceRange.high (Quantity, value 4.5 only);
     // triglyceride gives Observation.code as a pattern.
@@ -891,6 +891,174 @@ void main() {
           ),
         ),
       );
+    });
+
+    // Profiles made here from the R4B core definitions in
+    // test/fixtures/r4b, each with one fixed or pattern value added.
+    Map<String, dynamic> fixture(String name) =>
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-$name.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    String profile(
+      String from,
+      String url,
+      String elementId,
+      String key,
+      Object value,
+    ) {
+      final sd =
+          fixture(from)
+            ..['url'] = url
+            ..['derivation'] = 'constraint'
+            ..['baseDefinition'] =
+                'http://hl7.org/fhir/StructureDefinition/$from'
+            ..remove('differential');
+      final elements =
+          (sd['snapshot'] as Map<String, dynamic>)['element'] as List<dynamic>;
+      for (final e in elements.cast<Map<String, dynamic>>()) {
+        if (e['id'] == elementId) e[key] = value;
+      }
+      cache.see(JsonNode.resource(sd));
+      return url;
+    }
+
+    Map<String, dynamic> patient(String url, Map<String, dynamic> parts) => {
+      'resourceType': 'Patient',
+      'meta': {
+        'profile': [url],
+      },
+      ...parts,
+    };
+
+    test('a fixed name counts its given names apart from its family', () async {
+      // HL7 gathers family and given into one list (its
+      // Element.getNamedChildren appends to the list it is handed, and
+      // checkHumanName hands the same list to each part), so it counts this
+      // name's family among its given names. Each part is counted alone.
+      final url = profile(
+        'Patient',
+        'http://example.org/fixed-name',
+        'Patient.name',
+        'fixedHumanName',
+        {
+          'family': 'Ng',
+          'given': ['Ana'],
+        },
+      );
+      final ok = await validate(
+        patient(url, {
+          'name': [
+            {
+              'family': 'Ng',
+              'given': ['Ana'],
+            },
+          ],
+        }),
+      );
+      expect(fixedErrors(ok), isEmpty);
+      final r = await validate(
+        patient(url, {
+          'name': [
+            {
+              'family': 'Ng',
+              'given': ['Ana', 'B'],
+            },
+          ],
+        }),
+      );
+      // Fixed_Type_Checks_DT_Name_Given.
+      const given = 'Patient.name[0]: Expected 1 but found 2 given elements';
+      expect(fixedErrors(r), [given]);
+    });
+
+    test('a fixed code takes no extensions; a pattern code may', () async {
+      const extension = {
+        'extension': [
+          {
+            'url': 'http://hl7.org/fhir/StructureDefinition/data-absent-reason',
+            'valueCode': 'unknown',
+          },
+        ],
+      };
+      final fixed = profile(
+        'Patient',
+        'http://example.org/fixed-gender',
+        'Patient.gender',
+        'fixedCode',
+        'female',
+      );
+      final r = await validate(
+        patient(fixed, {'gender': 'female', '_gender': extension}),
+      );
+      // Extension_EXT_Fixed_Banned.
+      const banned =
+          'Patient.gender: No extensions allowed, as the specified fixed '
+          "value doesn't contain any extensions";
+      expect(fixedErrors(r), [banned]);
+      final pattern = profile(
+        'Patient',
+        'http://example.org/pattern-gender',
+        'Patient.gender',
+        'patternCode',
+        'female',
+      );
+      final p = await validate(
+        patient(pattern, {'gender': 'female', '_gender': extension}),
+      );
+      expect(fixedErrors(p), isEmpty);
+    });
+
+    test('a fixed decimal written as an integer is matched as text', () async {
+      // R4B decimal precision is part of the value, and HL7 compares the
+      // text: 100.0 is not the 100 the profile fixes.
+      final url = profile(
+        'cholesterol',
+        'http://example.org/fixed-high',
+        'Observation.referenceRange.high',
+        'fixedQuantity',
+        {'value': 100},
+      );
+      final codings = [
+        {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+      ];
+      final ok = await validate(
+        observation(url, codings, high: {'value': 100}),
+      );
+      expect(fixedErrors(ok), isEmpty);
+      final r = await validate(
+        observation(url, codings, high: {'value': 100.0}),
+      );
+      // _DT_Fixed_Wrong.
+      final wrong =
+          "Observation.referenceRange[0].high.value: Value is '100.0' but is "
+          "fixed to '100' in the profile "
+          '$url|4.3.0#Observation.referenceRange.high';
+      expect(fixedErrors(r), [wrong]);
+    });
+
+    test('a fixed part that is not there is missing', () async {
+      final r = await validate(
+        observation(
+          cholesterol,
+          [
+            {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+          ],
+          high: {'unit': 'mmol/L'},
+        ),
+      );
+      // Profile_VAL_MissingElement and Profile_VAL_NotAllowed.
+      const missing =
+          'Observation.referenceRange[0].high.value: Missing element '
+          "'value' - required by fixed value assigned in profile "
+          '$cholesterol|4.3.0';
+      const notAllowed =
+          'Observation.referenceRange[0].high.unit: The element unit is '
+          'present in the instance but not allowed in the applicable '
+          'fixed value specified in profile';
+      expect(fixedErrors(r), unorderedEquals([missing, notAllowed]));
     });
   });
 }

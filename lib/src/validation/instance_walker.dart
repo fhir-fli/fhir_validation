@@ -831,6 +831,22 @@ class _Walker {
       }
       await _checkLiteral(definitions, element, type, item);
     }
+    // fixed[x] and pattern[x] on each value, with the id and extensions its
+    // partner carries; a value given by its partner alone is still there.
+    if (structure) {
+      final values =
+          value is ArrayNode ? value.children : [if (value != null) value];
+      final count =
+          values.length > partners.length ? values.length : partners.length;
+      for (var i = 0; i < count; i++) {
+        final item = i < values.length ? values[i] : null;
+        final partnerItem = hasPartner(i) ? partners[i] : null;
+        if (item is! LiteralNode? || (item == null && partnerItem == null)) {
+          continue;
+        }
+        _checkFixed(definitions, element, item, partner: partnerItem);
+      }
+    }
 
     // The id and extensions of each value, checked as the primitive type's
     // own definition gives them. A FHIRPath system type (Resource.id,
@@ -866,7 +882,6 @@ class _Walker {
         );
       }
       await _checkRegex(element, type, primitive, value, node);
-      _checkFixed(definitions, element, node);
       _checkRange(definitions.url, primitive, element, value, node);
       _checkLength(element, _fhirTypeOf(element, type), value, node);
     }
@@ -985,7 +1000,12 @@ class _Walker {
   /// found in the instance". Checked as HL7's
   /// InstanceValidator.checkFixedValue checks them ([FixedValues]), on
   /// primitive values and complex ones alike.
-  void _checkFixed(Definitions definitions, ElementNode element, Node node) {
+  void _checkFixed(
+    Definitions definitions,
+    ElementNode element,
+    Node? node, {
+    Node? partner,
+  }) {
     for (final (name, pattern) in const [('fixed', false), ('pattern', true)]) {
       final required = element.node.getChildByName(name);
       if (required == null) continue;
@@ -994,6 +1014,8 @@ class _Walker {
         node,
         required,
         required.fhirType,
+        partner: partner,
+        fixedPartner: _fixedPartnerOf(element, name),
         fixedSource: url,
         propName:
             element.node.getChildByName('sliceName')?.primitiveValue ?? name,
@@ -1001,6 +1023,13 @@ class _Walker {
         context: '$url#${idOf(element)}',
       );
     }
+  }
+
+  /// The `_fixedCode` (or `_patternCode`) object that carries a primitive
+  /// fixed or pattern value's id and extensions.
+  FhirNode? _fixedPartnerOf(ElementNode element, String name) {
+    final partner = element.node.getChildByName('_$name');
+    return partner == null || partner.isPrimitive ? null : partner;
   }
 
   /// ElementDefinition.maxLength, as HL7's InstanceValidator.checkPrimitive

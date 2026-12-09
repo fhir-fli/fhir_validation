@@ -13,10 +13,25 @@ import 'package:fhir_validation/fhir_validation.dart';
 ///   message to a list it then drops.
 /// - A fixed extension's value is compared with the instance extension's
 ///   own value[x]; HL7 looks for it under a nested `extension`.
-/// - A decimal compares by number, since a fixed decimal read from JSON may
-///   have lost its trailing zeros; HL7 compares the text.
-/// - The id and extensions of a primitive inside a fixed or pattern value
-///   (`_family`) are not compared.
+/// - HumanName's family, given, prefix and suffix are counted apart. HL7
+///   gathers them into one list it never clears (its Element.
+///   getNamedChildren appends). Output read 2026-12-09 from HL7's
+///   validator_cli.jar 7.0.2, for a name exactly equal to a fixed
+///   `{family: Ng, given: [Ana]}`: "Expected 1 but found 2 given elements"
+///   and "Expected 0 but found 2 prefix elements".
+/// - The context a message names is the element that holds the fixed value
+///   (`url#Observation.referenceRange.high`). For a complex type HL7 names
+///   the element's parent there (`#Observation.referenceRange`), passing
+///   the parent's id where its other call sites pass the element's.
+/// - A pattern item not found lists its issues as `path: message`; HL7
+///   prints its Java ValidationMessage objects.
+/// - A fixed decimal held as a JSON number (a [JsonNode] over `jsonDecode`)
+///   has lost its written text (`1.50` reads back `1.5`), so it compares by
+///   number; given as text, it compares as text, as HL7 does.
+///
+/// A primitive's id and extensions come from its JSON partner (`_code`),
+/// in the instance and in the fixed value alike, as HL7's element tree
+/// joins them.
 class FixedValues {
   /// Reports each error to [report].
   FixedValues(this.report);
@@ -24,11 +39,13 @@ class FixedValues {
   /// Where an error goes: the node it is on, and its message.
   final void Function(Node node, String message) report;
 
-  /// Checks [focus] (absent when null) against [fixed] (of FHIR type
-  /// [type]), under [parent]. [fixedSource] is the profile's url and
-  /// [context] the url and element id (`url#Observation.code`).
+  /// Checks [value] (absent when null) against [fixed] (of FHIR type
+  /// [type]), under [parent]. For a primitive, [partner] and
+  /// [fixedPartner] are the `_name` objects that carry its id and
+  /// extensions. [fixedSource] is the profile's url and [context] the url
+  /// and element id (`url#Observation.code`).
   bool check(
-    Node? focus,
+    Node? value,
     FhirNode? fixed,
     String type, {
     required String fixedSource,
@@ -36,8 +53,14 @@ class FixedValues {
     required bool pattern,
     required String context,
     Node? parent,
+    Node? partner,
+    FhirNode? fixedPartner,
   }) {
-    final fixedEmpty = _isEmpty(fixed);
+    final focus =
+        value is LiteralNode && value.value == null && partner != null
+            ? partner
+            : value ?? partner;
+    final fixedEmpty = _isEmpty(fixed) && _isEmpty(fixedPartner);
     if (fixedEmpty && focus == null) return true;
     if (fixedEmpty) {
       if (pattern) return true;
@@ -50,9 +73,13 @@ class FixedValues {
       return false;
     }
     if (focus == null) {
-      // Profile_VAL_MissingElement.
+      // Profile_VAL_MissingElement, at the path the element would have, on
+      // its parent's line, as HL7 places it.
       report(
-        parent ?? _nowhere,
+        parent == null
+            ? _nowhere
+            : (Node('Missing', loc: parent.loc)
+              ..path = '${parent.path}.$propName'),
         "Missing element '$propName' - required by fixed value assigned in "
         'profile $fixedSource',
       );
@@ -61,9 +88,9 @@ class FixedValues {
     var ok = true;
     final fields = _fields[type];
     if (_primitives.contains(type)) {
-      final expected = fixed!.primitiveValue;
-      final actual = _primitiveOf(focus);
-      if (!_same(type, expected, actual)) {
+      final expected = fixed?.primitiveValue;
+      final actual = value == null ? null : _primitiveOf(value);
+      if (!_same(fixed, expected, actual)) {
         // _DT_Fixed_Wrong.
         report(
           focus,
@@ -87,6 +114,8 @@ class FixedValues {
               pattern: pattern,
               context: context,
               parent: focus,
+              partner: _child(focus, '_$name'),
+              fixedPartner: _fixedChild(fixed, '_$name'),
             ) &&
             ok;
       }
@@ -96,7 +125,17 @@ class FixedValues {
       report(focus, 'Unhandled fixed value type $type');
       return false;
     }
-    return _extensions(focus, fixed, fixedSource, pattern, context) && ok;
+    final extensionsOf = _primitives.contains(type) ? partner : focus;
+    final fixedExtensionsOf = _primitives.contains(type) ? fixedPartner : fixed;
+    return _extensions(
+          focus,
+          extensionsOf,
+          fixedExtensionsOf,
+          fixedSource,
+          pattern,
+          context,
+        ) &&
+        ok;
   }
 
   /// The repeating parts HL7 checks by count, or for a pattern by finding
@@ -158,6 +197,8 @@ class FixedValues {
           final fixedParts = fixed.getChildrenByName(part);
           if (pattern && fixedParts.isEmpty) continue;
           final parts = _children(focus, part);
+          final partners = _children(focus, '_$part');
+          final fixedPartners = fixed.getChildrenByName('_$part');
           final want = part == 'family' ? (fixedParts.isEmpty ? 0 : 1) : null;
           final countOk =
               want == null
@@ -177,13 +218,15 @@ class FixedValues {
             ok =
                 check(
                   parts[i],
-                  fixedParts.length == 1 ? fixedParts.first : fixedParts[i],
+                  fixedParts[i],
                   'string',
                   fixedSource: fixedSource,
                   propName: part,
                   pattern: pattern,
                   context: context,
                   parent: focus,
+                  partner: _at(partners, i),
+                  fixedPartner: _atFixed(fixedPartners, i),
                 ) &&
                 ok;
           }
@@ -211,7 +254,9 @@ class FixedValues {
               ok;
         }
         final events = _children(focus, 'event');
+        final partners = _children(focus, '_event');
         final fixedEvents = fixed.getChildrenByName('event');
+        final fixedPartners = fixed.getChildrenByName('_event');
         if (events.length != fixedEvents.length) {
           // Bundle_MSG_Event_Count.
           report(
@@ -232,6 +277,8 @@ class FixedValues {
                   pattern: pattern,
                   context: context,
                   parent: focus,
+                  partner: _at(partners, i),
+                  fixedPartner: _atFixed(fixedPartners, i),
                 ) &&
                 ok;
           }
@@ -255,7 +302,9 @@ class FixedValues {
     required String Function(FhirNode item, String issues) notFound,
   }) {
     final items = _children(focus, name);
+    final partners = _children(focus, '_$name');
     final fixedItems = fixed.getChildrenByName(name);
+    final fixedPartners = fixed.getChildrenByName('_$name');
     if (pattern
         ? items.length < fixedItems.length
         : items.length != fixedItems.length) {
@@ -275,18 +324,21 @@ class FixedValues {
               pattern: false,
               context: context,
               parent: focus,
+              partner: _at(partners, i),
+              fixedPartner: _atFixed(fixedPartners, i),
             ) &&
             ok;
       }
       return ok;
     }
-    for (final fixedItem in fixedItems) {
+    for (var f = 0; f < fixedItems.length; f++) {
+      final fixedItem = fixedItems[f];
       final issues = <String>[];
       var found = false;
-      for (final item in items) {
+      for (var i = 0; i < items.length; i++) {
         final errors = <String>[];
-        FixedValues((_, m) => errors.add(m)).check(
-          item,
+        FixedValues((n, m) => errors.add('${n.path}: $m')).check(
+          items[i],
           fixedItem,
           itemType,
           fixedSource: fixedSource,
@@ -294,6 +346,8 @@ class FixedValues {
           pattern: true,
           context: context,
           parent: focus,
+          partner: _at(partners, i),
+          fixedPartner: _atFixed(fixedPartners, f),
         );
         if (errors.isEmpty) {
           found = true;
@@ -315,14 +369,16 @@ class FixedValues {
   /// (Extension_EXT_Count_Mismatch, _Count_NotFound).
   bool _extensions(
     Node focus,
-    FhirNode fixed,
+    Node? holder,
+    FhirNode? fixedHolder,
     String fixedSource,
     bool pattern,
     String context,
   ) {
     final extensions =
-        focus is ObjectNode ? _children(focus, 'extension') : const <Node>[];
-    final fixedExtensions = fixed.getChildrenByName('extension');
+        holder is ObjectNode ? _children(holder, 'extension') : const <Node>[];
+    final fixedExtensions =
+        fixedHolder?.getChildrenByName('extension') ?? const <FhirNode>[];
     if (fixedExtensions.isEmpty) {
       if (extensions.isNotEmpty && !pattern) {
         report(
@@ -370,6 +426,7 @@ class FixedValues {
             valueKey == null ? null : ex.getPropertyNode(valueKey),
             value,
             value?.fhirType ?? 'string',
+            partner: valueKey == null ? null : ex.getPropertyNode('_$valueKey'),
             fixedSource: fixedSource,
             propName: 'extension.value',
             pattern: false,
@@ -413,22 +470,39 @@ class FixedValues {
   }
 
   /// HL7's check(v1, v2): no fixed value matches anything; else equal
-  /// text, or for a decimal the same number.
-  static bool _same(String type, String? expected, String? actual) {
+  /// text. A fixed decimal held as a JSON double has lost its text, so
+  /// there the same number matches.
+  static bool _same(FhirNode? fixed, String? expected, String? actual) {
     if (expected == null || expected.isEmpty) return true;
     if (expected == actual) return true;
-    if (type == 'decimal' && actual != null) {
-      final a = num.tryParse(expected);
+    if (fixed is JsonNode && fixed.value is double && actual != null) {
       final b = num.tryParse(actual);
-      return a != null && b != null && a == b;
+      return b != null && b == fixed.value;
     }
     return false;
+  }
+
+  /// The [i]th `_name` partner, if it holds anything.
+  static Node? _at(List<Node> partners, int i) {
+    if (i >= partners.length) return null;
+    final p = partners[i];
+    return p is ObjectNode ? p : null;
+  }
+
+  static FhirNode? _atFixed(List<FhirNode> partners, int i) {
+    if (i >= partners.length) return null;
+    final p = partners[i];
+    return p.isPrimitive ? null : p;
   }
 
   static String _name(Node node) {
     final path = node.path;
     final last = path.substring(path.lastIndexOf('.') + 1);
-    return last.replaceAll(RegExp(r'\[\d+\]$'), '');
+    // A primitive known only by its `_name` partner is named as HL7 names
+    // it, without the underscore.
+    return last
+        .replaceAll(RegExp(r'\[\d+\]$'), '')
+        .replaceFirst(RegExp('^_'), '');
   }
 
   static final Node _nowhere = ObjectNode();
