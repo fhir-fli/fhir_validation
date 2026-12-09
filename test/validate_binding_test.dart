@@ -391,6 +391,13 @@ void main() {
           include([filter('concept', 'descendent-of', 'mammal')]),
         ],
       });
+      valueSet('missing-import', {
+        'include': [
+          {
+            'valueSet': ['http://example.org/vs/nowhere'],
+          },
+        ],
+      });
       valueSet('unknown-op', {
         'include': [
           include([filter('concept', 'no-such-op', 'mammal')]),
@@ -452,6 +459,44 @@ void main() {
           'dog',
           'bird',
         ]);
+      });
+
+      test('an imported value set that cannot be found is named', () async {
+        // HL7 ValueSetValidator.getVs: UNABLE_TO_RESOLVE_VALUE_SET_, "A
+        // definition for the value Set '{0}' could not be found". Before, the
+        // missing import added nothing, so every code was "not valid".
+        expect(await accepted('missing-import'), [
+          'animal',
+          'mammal',
+          'dog',
+          'bird',
+        ]);
+        final node = ObjectNode(path: 'Observation')
+          ..children.add(
+            PropertyNode(path: 'Observation.status')
+              ..key = ValueNode('status', 'status')
+              ..value = LiteralNode('dog', 'dog', path: 'Observation.status'),
+          );
+        final results = await validateBindings(
+          node: node,
+          elements: {
+            'Observation.status': typed(
+              'Observation.status',
+              'code',
+              binding: {
+                'strength': 'required',
+                'valueSet': 'http://example.org/vs/missing-import',
+              },
+            ),
+          },
+          results: ValidationResults(),
+          resourceCache: cache,
+        );
+        expect(
+          results.results.single.diagnostics,
+          "A definition for the value Set 'http://example.org/vs/nowhere' "
+          'could not be found, so the code cannot be validated',
+        );
       });
     });
   });

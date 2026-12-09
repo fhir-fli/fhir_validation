@@ -1345,6 +1345,20 @@ class _Walker {
         // warning unless unknownCodeSystemsCauseErrors, default false;
         // UNKNOWN_CODESYSTEM, "A definition for CodeSystem '{0}' could not
         // be found, so the code cannot be validated".
+        if (system == null && contents.unknownSystems.isEmpty ||
+            system != null && !contents.unknownSystems.contains(system)) {
+          // An imported value set is missing (HL7 getVs:
+          // UNABLE_TO_RESOLVE_VALUE_SET_, "A definition for the value Set
+          // '{0}' could not be found").
+          results.addResult(
+            node,
+            'A definition for the value Set '
+            "'${contents.missingValueSets.first}' could not be found, so the "
+            'code cannot be validated',
+            Severity.warning,
+          );
+          return;
+        }
         final unknown = system ?? contents.unknownSystems.first;
         results.addResult(
           node,
@@ -1825,7 +1839,7 @@ class ValueSetContents {
   ValueSetContents._(
     this.codes,
     this.unknownSystems, {
-    this.unknownAll = false,
+    this.missingValueSets = const {},
   });
 
   /// The codes of each code system the value set includes, enumerated.
@@ -1835,9 +1849,11 @@ class ValueSetContents {
   /// cache does not hold in full, so whose codes cannot be listed.
   final Set<String> unknownSystems;
 
-  /// Nothing can be ruled out: a value set the cache does not hold was
-  /// imported, so a code from any system may be in it.
-  final bool unknownAll;
+  /// Imported value sets the cache does not hold. While any is missing,
+  /// nothing can be ruled out: a code from any system may be in it.
+  final Set<String> missingValueSets;
+
+  bool get unknownAll => missingValueSets.isNotEmpty;
 
   bool _unknown(String? system) =>
       unknownAll || (system != null && unknownSystems.contains(system));
@@ -1855,7 +1871,7 @@ class ValueSetContents {
     return ValueSetContents._(
       joined,
       {...unknownSystems, ...other.unknownSystems},
-      unknownAll: unknownAll || other.unknownAll,
+      missingValueSets: {...missingValueSets, ...other.missingValueSets},
     );
   }
 
@@ -1879,7 +1895,10 @@ class ValueSetContents {
     return ValueSetContents._(
       codes,
       unknown,
-      unknownAll: unknownAll && other.unknownAll,
+      missingValueSets:
+          unknownAll && other.unknownAll
+              ? {...missingValueSets, ...other.missingValueSets}
+              : const {},
     );
   }
 
@@ -1898,7 +1917,7 @@ class ValueSetContents {
     return ValueSetContents._(
       codes,
       unknown,
-      unknownAll: unknownAll && !other.unknownAll,
+      missingValueSets: other.unknownAll ? const {} : missingValueSets,
     );
   }
 
@@ -1984,7 +2003,7 @@ Future<ValueSetContents> _component(
     // known to be in it, and no system can be ruled out.
     final imported =
         await valueSetContents(vsUrl, cache, {...visited}) ??
-        ValueSetContents._({}, {}, unknownAll: true);
+        ValueSetContents._({}, {}, missingValueSets: {vsUrl});
     result = result == null ? imported : result._intersect(imported);
   }
   final system = component.getChildByName('system')?.primitiveValue;
