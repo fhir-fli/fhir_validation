@@ -1488,4 +1488,331 @@ void main() {
       );
     });
   });
+
+  group("a profile on an element's type", () {
+    // HL7's InstanceValidator.checkChildByDefinition checks a value against
+    // the profile its type names (ElementDefinition.type.profile) in place
+    // of the type. R4B Observation.referenceRange.low is a Quantity with
+    // profile SimpleQuantity, which forbids comparator (max 0, sqty-1).
+    // HL7 validator_cli 7.0.2 reports both for the first case below
+    // (output read 2026-12-09).
+    Map<String, dynamic> observation(Map<String, dynamic> low) => {
+      'resourceType': 'Observation',
+      'status': 'final',
+      'code': {'text': 'x'},
+      'valueQuantity': {'value': 6.3},
+      'referenceRange': [
+        {'low': low},
+      ],
+    };
+
+    test('a comparator is not allowed on a SimpleQuantity', () async {
+      final r = await validate(observation({'value': 1, 'comparator': '>'}));
+      const cardinality =
+          'Observation.referenceRange[0].low.comparator: Too many elements '
+          'for: Observation.referenceRange[0].low.comparator. maximum '
+          'allowed is 0. (from '
+          'http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0)';
+      const invariant =
+          'Observation.referenceRange[0].low: Invariant violation: The '
+          'comparator is not used on a SimpleQuantity (sqty-1) (from '
+          'http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0)';
+      expect(errors(r), unorderedEquals([cardinality, invariant]));
+    });
+    test('a SimpleQuantity without one is clean', () async {
+      final r = await validate(observation({'value': 1, 'unit': 'mmol/L'}));
+      expect(errors(r), isEmpty);
+    });
+    test("Observation.value[x]'s Quantity has no profile", () async {
+      final r = await validate(
+        observation({'value': 1})
+          ..['valueQuantity'] = {'value': 6.3, 'comparator': '<'},
+      );
+      expect(errors(r), isEmpty);
+    });
+
+    // A copy of Observation whose referenceRange.low names [profiles].
+    String lowProfiles(String url, List<String> profiles) {
+      final sd =
+          jsonDecode(
+                  File(
+                    'test/fixtures/r4b/StructureDefinition-Observation.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>
+            ..['url'] = url
+            ..['derivation'] = 'constraint'
+            ..['baseDefinition'] =
+                'http://hl7.org/fhir/StructureDefinition/Observation'
+            ..remove('differential');
+      final elements =
+          (sd['snapshot'] as Map<String, dynamic>)['element'] as List<dynamic>;
+      for (final e in elements.cast<Map<String, dynamic>>()) {
+        if (e['id'] == 'Observation.referenceRange.low') {
+          e['type'] = [
+            {'code': 'Quantity', 'profile': profiles},
+          ];
+        }
+      }
+      cache.see(JsonNode.resource(sd));
+      return url;
+    }
+
+    Map<String, dynamic> claiming(String url, Map<String, dynamic> low) =>
+        observation(low)
+          ..['meta'] = {
+            'profile': [url],
+          };
+
+    test('a type profile that cannot be found', () async {
+      // Validation_VAL_Unknown_Profile.
+      final url = lowProfiles('http://example.org/low-unknown', [
+        'http://example.org/no-such-quantity',
+      ]);
+      final r = await validate(claiming(url, {'value': 1}));
+      expect(
+        errors(r),
+        contains(
+          'Observation.referenceRange[0].low: Unknown profile '
+          'http://example.org/no-such-quantity (from $url|4.3.0)',
+        ),
+      );
+    });
+
+    test('several type profiles: one, all or none may hold', () async {
+      // HL7's checkChildByDefinition: one profile holds, its messages;
+      // several, Validation_VAL_Profile_MultipleMatches (a warning); none,
+      // Validation_VAL_Profile_NoMatch and each profile's errors.
+      // The base Observation already holds low to SimpleQuantity, so the
+      // second profile here is a SimpleQuantity that also needs a unit.
+      const simple = 'http://hl7.org/fhir/StructureDefinition/SimpleQuantity';
+      const withUnit = 'http://example.org/quantity-with-unit';
+      final unitSd =
+          jsonDecode(
+                  File(
+                    'test/fixtures/r4b/StructureDefinition-SimpleQuantity.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>
+            ..['url'] = withUnit
+            ..remove('differential');
+      for (final e
+          in ((unitSd['snapshot'] as Map<String, dynamic>)['element']
+                  as List<dynamic>)
+              .cast<Map<String, dynamic>>()) {
+        if (e['id'] == 'Quantity.unit') e['min'] = 1;
+      }
+      cache.see(JsonNode.resource(unitSd));
+      final url = lowProfiles('http://example.org/low-either', [
+        simple,
+        withUnit,
+      ]);
+      final one = await validate(claiming(url, {'value': 1}));
+      expect(errors(one), isEmpty);
+      final both = await validate(claiming(url, {'value': 1, 'unit': 'mg'}));
+      expect(errors(both), isEmpty);
+      expect(
+        issues(both, 'warning'),
+        contains(
+          startsWith(
+            'Observation.referenceRange[0].low: Found multiple matching '
+            'profiles among 2 choices: $withUnit, $simple',
+          ),
+        ),
+      );
+      // qty-3: a unit code needs its system, in either profile.
+      final none = await validate(
+        claiming(url, {'value': 1, 'code': 'mg'}),
+      );
+      expect(
+        errors(none),
+        contains(
+          'Observation.referenceRange[0].low: Unable to find a match for '
+          'the specified profile among choices: $withUnit, $simple '
+          '(from $url|4.3.0)',
+        ),
+      );
+      // Each profile's own errors come too, marked as HL7 marks them, and
+      // its missing elements among them (Quantity.unit, min 1).
+      expect(
+        errors(none),
+        contains(
+          contains(
+            'minimum required = 1, but only found 0 (from $withUnit|4.3.0) '
+            '(validating against $withUnit|4.3.0 [SimpleQuantity])',
+          ),
+        ),
+      );
+      expect(
+        errors(none),
+        contains(
+          endsWith(
+            '(validating against $withUnit|4.3.0 [SimpleQuantity])',
+          ),
+        ),
+      );
+    });
+
+    // A copy of Observation with [edits] made to its elements by id, and
+    // [extra] elements added after the one whose id they extend.
+    String observationProfile(
+      String url,
+      Map<String, Map<String, Object>> edits, [
+      List<Map<String, Object>> extra = const [],
+    ]) {
+      final sd =
+          fhirJsonDecode(
+                  File(
+                    'test/fixtures/r4b/StructureDefinition-Observation.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>
+            ..['url'] = url
+            ..['derivation'] = 'constraint'
+            ..['baseDefinition'] =
+                'http://hl7.org/fhir/StructureDefinition/Observation'
+            ..remove('differential');
+      final elements =
+          (sd['snapshot'] as Map<String, dynamic>)['element'] as List<dynamic>;
+      for (final e in elements.cast<Map<String, dynamic>>()) {
+        final edit = edits[e['id']];
+        if (edit != null) e.addAll(edit);
+      }
+      for (final x in extra) {
+        final parent = (x['id']! as String).substring(
+          0,
+          (x['id']! as String).lastIndexOf('.'),
+        );
+        final at = elements.indexWhere(
+          (e) => (e as Map<String, dynamic>)['id'] == parent,
+        );
+        elements.insert(at + 1, x);
+      }
+      cache.see(JsonNode.resource(sd));
+      return url;
+    }
+
+    const simpleQuantity =
+        'http://hl7.org/fhir/StructureDefinition/SimpleQuantity';
+    Map<String, dynamic> valued(String url, Map<String, dynamic> value) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [url],
+      },
+      'status': 'final',
+      'code': {'text': 'x'},
+      'valueQuantity': value,
+    };
+
+    test('a type profile holds on a choice', () async {
+      // HL7: the first profile of the type the value has.
+      final url = observationProfile('http://example.org/value-simple', {
+        'Observation.value[x]': {
+          'type': [
+            {
+              'code': 'Quantity',
+              'profile': [simpleQuantity],
+            },
+            {'code': 'string'},
+          ],
+        },
+      });
+      final r = await validate(valued(url, {'value': 1, 'comparator': '<'}));
+      expect(
+        errors(r),
+        contains(
+          'Observation.valueQuantity: Invariant violation: The comparator is '
+          'not used on a SimpleQuantity (sqty-1) (from '
+          '$simpleQuantity|4.3.0)',
+        ),
+      );
+    });
+
+    test(
+      'a type profile holds where the profile spells out children too',
+      () async {
+        // HL7 checks the value against the type's profile, then the
+        // children its own profile gives (validator_cli 7.0.2: both
+        // SimpleQuantity errors).
+        final url = observationProfile(
+          'http://example.org/value-simple-inline',
+          {
+            'Observation.value[x]': {
+              'type': [
+                {
+                  'code': 'Quantity',
+                  'profile': [simpleQuantity],
+                },
+              ],
+            },
+          },
+          [
+            {
+              'id': 'Observation.value[x].value',
+              'path': 'Observation.value[x].value',
+              'min': 1,
+              'max': '1',
+              'base': {'path': 'Quantity.value', 'min': 0, 'max': '1'},
+              'type': [
+                {'code': 'decimal'},
+              ],
+            },
+          ],
+        );
+        final r = await validate(valued(url, {'value': 1, 'comparator': '<'}));
+        expect(
+          errors(r),
+          contains(
+            'Observation.valueQuantity: Invariant violation: The comparator is '
+            'not used on a SimpleQuantity (sqty-1) (from '
+            '$simpleQuantity|4.3.0)',
+          ),
+        );
+      },
+    );
+
+    test("a binding is checked whatever the type's profiles", () async {
+      // HL7 checks the binding before it looks at profiles.
+      const codeableConcept =
+          'http://hl7.org/fhir/StructureDefinition/CodeableConcept';
+      final url = observationProfile('http://example.org/code-two', {
+        'Observation.code': {
+          'type': [
+            {
+              'code': 'CodeableConcept',
+              'profile': [codeableConcept, '$codeableConcept-copy'],
+            },
+          ],
+          'binding': {
+            'strength': 'required',
+            'valueSet': 'http://hl7.org/fhir/ValueSet/data-absent-reason',
+          },
+        },
+      });
+      final r = await validate({
+        'resourceType': 'Observation',
+        'meta': {
+          'profile': [url],
+        },
+        'status': 'final',
+        'code': {
+          'coding': [
+            {
+              'system':
+                  'http://terminology.hl7.org/CodeSystem/data-absent-reason',
+              'code': 'not-a-code',
+            },
+          ],
+        },
+      });
+      expect(
+        errors(r),
+        contains(
+          'Observation.code.coding[0]: Code "not-a-code" is not valid '
+          'according to ValueSet '
+          'http://hl7.org/fhir/ValueSet/data-absent-reason',
+        ),
+      );
+    });
+  });
 }

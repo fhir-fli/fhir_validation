@@ -1,5 +1,29 @@
 # fhir_validation
 
+## [0.13.13]
+
+- A profile on an element's type is applied, after HL7's
+  InstanceValidator.checkChildByDefinition (hapifhir/org.hl7.fhir.core
+  89a4df6d): R4B Observation.referenceRange.low is a SimpleQuantity, so a
+  comparator there is now an error (its max 0 and sqty-1), as HL7 reports.
+  A choice takes the first profile of the type the value has, never a
+  Reference's. A profile that cannot be found is
+  Validation_VAL_Unknown_Profile. Several profiles: one that holds gives its
+  messages; several, Validation_VAL_Profile_MultipleMatches (a warning);
+  none, Validation_VAL_Profile_NoMatch with each profile's errors marked
+  as HL7 marks them. The binding is checked either way, and a profile
+  that also spells out the value's children applies as well. Before, the
+  value was checked against its base type only.
+- Not done: type profiles on primitives, and on Element or
+  BackboneElement (with HL7's profile-element extension). No package on
+  hand uses them (42 checked); R4B core's 96 type profiles are all
+  Quantity to SimpleQuantity.
+- HL7 prints a failed invariant once when several profiles share it; we
+  print it for the base walk and each profile.
+- Measured: tool/hl7_cases gains 7 type-profile cases; HL7's
+  validator_cli 7.0.2 gives the same verdicts. A fresh review's findings
+  are fixed, each with a test that failed before.
+
 ## [0.13.12]
 
 - fixed[x] and pattern[x] are checked on every type, by the rule

@@ -136,3 +136,75 @@ with open(f'{OUT}/ig/StructureDefinition-fixed-high-4.0.json') as f:
 with open(f'{OUT}/ig/StructureDefinition-fixed-high-4.0.json', 'w') as f:
     f.write(text)
 observation('o14-high-4-against-4.0', four, chol, {'value': 4})
+
+# Type profiles (ElementDefinition.type.profile), HL7's
+# checkChildByDefinition: R4B Observation.referenceRange.low is a
+# SimpleQuantity.
+plain = {'resourceType': 'Observation', 'status': 'final',
+         'code': {'text': 'x'}, 'valueQuantity': {'value': 6.3}}
+write('t1-simplequantity-comparator',
+      dict(plain, referenceRange=[{'low': {'value': 1, 'comparator': '>'}}]))
+write('t2-simplequantity-plain',
+      dict(plain, referenceRange=[{'low': {'value': 1, 'unit': 'mg'}}]))
+with_unit = profile('SimpleQuantity', 'quantity-with-unit', 'Quantity.unit',
+                    'min', 1)
+
+
+def low_profiles(name, profiles):
+    with open(f'{FIXTURES}/StructureDefinition-Observation.json') as f:
+        sd = json.load(f)
+    url = f'http://example.org/{name}'
+    sd.update(url=url, id=name, name=name.replace('-', ''),
+              derivation='constraint',
+              baseDefinition='http://hl7.org/fhir/StructureDefinition/'
+              'Observation')
+    low = [{'code': 'Quantity', 'profile': profiles}]
+    for e in sd['snapshot']['element']:
+        if e['id'] == 'Observation.referenceRange.low':
+            e['type'] = low
+    sd['differential'] = {'element': [
+        {'id': 'Observation.referenceRange.low',
+         'path': 'Observation.referenceRange.low', 'type': low}]}
+    with open(f'{OUT}/ig/StructureDefinition-{name}.json', 'w') as f:
+        json.dump(sd, f, indent=1)
+    return url
+
+
+either = low_profiles('low-either', [
+    'http://hl7.org/fhir/StructureDefinition/SimpleQuantity', with_unit])
+unknown = low_profiles('low-unknown', ['http://example.org/no-such-quantity'])
+for case, url, low in [
+        ('t3-either-one-holds', either, {'value': 1}),
+        ('t4-either-both-hold', either, {'value': 1, 'unit': 'mg'}),
+        ('t5-either-none-holds', either, {'value': 1, 'code': 'mg'}),
+        ('t6-unknown-profile', unknown, {'value': 1})]:
+    write(case, dict(plain, meta={'profile': [url]},
+                     referenceRange=[{'low': low}]))
+
+# A type profile where the profile also spells out the value's children.
+with open(f'{FIXTURES}/StructureDefinition-Observation.json') as f:
+    sd = json.load(f)
+inline = 'http://example.org/value-simple-inline'
+sd.update(url=inline, id='value-simple-inline', name='valuesimpleinline',
+          derivation='constraint',
+          baseDefinition='http://hl7.org/fhir/StructureDefinition/Observation')
+value_type = [{'code': 'Quantity', 'profile': [
+    'http://hl7.org/fhir/StructureDefinition/SimpleQuantity']}]
+child = {'id': 'Observation.value[x].value',
+         'path': 'Observation.value[x].value', 'min': 1, 'max': '1',
+         'base': {'path': 'Quantity.value', 'min': 0, 'max': '1'},
+         'type': [{'code': 'decimal'}]}
+elements = sd['snapshot']['element']
+for i, e in enumerate(elements):
+    if e['id'] == 'Observation.value[x]':
+        e['type'] = value_type
+        elements.insert(i + 1, child)
+        break
+sd['differential'] = {'element': [
+    {'id': 'Observation.value[x]', 'path': 'Observation.value[x]',
+     'type': value_type}, child]}
+with open(f'{OUT}/ig/StructureDefinition-value-simple-inline.json', 'w') as f:
+    json.dump(sd, f, indent=1)
+write('t7-inline-children-comparator',
+      dict(plain, meta={'profile': [inline]},
+           valueQuantity={'value': 1, 'comparator': '<'}))
