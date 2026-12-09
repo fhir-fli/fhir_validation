@@ -7,7 +7,8 @@ I18nConstants names its snapshot generator uses.
 (0d7ce714): profile/ProfileUtilities.java, profile/ProfilePathProcessor.java,
 profile/SnapshotGenerationPreProcessor.java, profile/TypeProfileRootMerger.java
 (org.hl7.fhir.r5 conformance/profile), ContextUtilities.java (org.hl7.fhir.r5
-context), I18nConstants.java and
+context), DefinitionNavigator.java (org.hl7.fhir.r5 utils),
+I18nConstants.java and
 Messages.properties (org.hl7.fhir.utilities).
 """
 import re
@@ -91,6 +92,8 @@ def main() -> None:
         'SnapshotGenerationPreProcessor.java', 'TypeProfileRootMerger.java')]
     # ContextUtilities.generateSnapshot: generating a missing snapshot
     sources.append(hl7 / 'ContextUtilities.java')
+    # DefinitionNavigator (org.hl7.fhir.r5 utils): the additional-base merge
+    sources.append(hl7 / 'DefinitionNavigator.java')
     keys = sorted({k for f in sources
                    for k in re.findall(r'I18nConstants\.([A-Z0-9_]+)', f.read_text())})
     consts = dict(re.findall(r'public static final String (\w+)\s*=\s*"([^"]*)"',

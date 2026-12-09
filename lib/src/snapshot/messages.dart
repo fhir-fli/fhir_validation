@@ -87,6 +87,8 @@ const _messages = <String, String>{
       'Differential in profile {5} does not have a slice at {6} (on {0}, position {1} of {2} / {3} / {4})',
   'DIFFERENTIAL_WALKS_INTO____BUT_THE_BASE_DOES_NOT_AND_THERE_IS_NOT_A_SINGLE_FIXED_TYPE_THE_TYPE_IS__THIS_IS_NOT_HANDLED_YET':
       "Differential walks into ''{0} (@ {1})'', but the base does not, and there is not a single fixed type. The type is {2}. This is not handled yet",
+  'DN_SLICE_NO_DEFINITION':
+      "Found a slice at ''{0}'' but there was no definition for the slicing",
   'ED_PATH_WRONG_TYPE_MATCH':
       "The path must be ''{0}'' not ''{1}'' when the type list is not constrained",
   'ELEMENT_ID__NULL__ON_': 'Element id = null: {0} on {1}',

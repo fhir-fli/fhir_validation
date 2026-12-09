@@ -141,6 +141,13 @@ class _Context extends SnapshotContext {
   );
 
   @override
+  Iterable<Json> allStructureDefinitions() => [
+    for (final list in _byUrl.values)
+      for (final r in list)
+        if (r['resourceType'] == 'StructureDefinition') r,
+  ];
+
+  @override
   String? binaryForKey(String key) {
     final path = binaries[key];
     return path == null ? null : File(path).readAsStringSync();

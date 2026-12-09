@@ -278,6 +278,19 @@ final Expando<bool> _generatedSnapshot = Expando('generatedSnapshot');
 // UserDataNames.SNAPSHOT_regeneration_tracker
 final Expando<bool> _regenerationTracker = Expando('regenerationTracker');
 
+/// HL7's SourcedChildDefinitions: child elements and the definition they
+/// come from.
+class SourcedChildDefinitions {
+  /// The children [list] from [source].
+  SourcedChildDefinitions(this.source, this.list);
+
+  /// The StructureDefinition the children are in.
+  final Json? source;
+
+  /// The child elements.
+  final List<Json> list;
+}
+
 /// The definitions snapshot generation reads (HL7's IWorkerContext).
 abstract class SnapshotContext {
   /// The FHIR version, e.g. `5.0.0`.
@@ -302,6 +315,10 @@ abstract class SnapshotContext {
   /// ProfileUtilities fpe). One engine, kept: generation toggles its
   /// allowUnknownFunctions while it reads a constraint.
   Future<FHIRPathEngine> get fhirPathEngine;
+
+  /// Every StructureDefinition loaded (HL7's
+  /// fetchResourcesByType(StructureDefinition.class)).
+  Iterable<Json> allStructureDefinitions();
 
   /// The web page path of [sd] (HL7's getWebPath), or null.
   String? webPath(Json sd);
@@ -571,6 +588,124 @@ class ProfileUtilities {
     final sd = context.fetchTypeDefinitionRaw(typeName);
     if (sd != null) await _contextGenerate(sd);
     return sd;
+  }
+
+  final Map<String, SourcedChildDefinitions> _childMapCache = {};
+
+  /// HL7's getChildMap: the children of [element] in [profile]; with
+  /// [chaseTypes], when it has none inline, those of its type ([type]
+  /// when given, which HL7 leaves out of its cache key, so neither does
+  /// this).
+  Future<SourcedChildDefinitions> getChildMap(
+    Json profile,
+    Json element,
+    bool chaseTypes, [
+    String? type,
+  ]) async {
+    final cacheKey =
+        'cm.${versionedUrl(profile)}#'
+        '${element.hasId ? element.id : element.path}.$chaseTypes';
+    final cached = _childMapCache[cacheKey];
+    if (cached != null) return cached;
+    Json? src = profile;
+    var res = <Json>[];
+    final elements = snapshotOf(profile);
+    final iOffs = elements.indexOf(element) + 1;
+    final walksIntoElement =
+        elements.length > iOffs &&
+        elements[iOffs].path.startsWith(element.path);
+    if (element.contentReference != null && !walksIntoElement) {
+      List<Json> list;
+      String id;
+      final ref = element.contentReference!;
+      if (ref.startsWith('#')) {
+        // internal reference
+        id = ref.substring(1);
+        list = snapshotOf(profile);
+      } else if (ref.contains('#')) {
+        // external reference
+        final sd = await findProfile(ref);
+        if (sd == null) {
+          throw DefinitionException(
+            "unable to process contentReference '$ref' on element "
+            "'${element.id}'",
+          );
+        }
+        src = sd;
+        list = snapshotOf(sd);
+        id = ref.substring(ref.indexOf('#') + 1);
+      } else {
+        throw DefinitionException(
+          "unable to process contentReference '$ref' on element "
+          "'${element.id}'",
+        );
+      }
+      for (final e in list) {
+        if (id == e.id) return getChildMap(src, e, true);
+      }
+      throw DefinitionException(
+        formatMessage('UNABLE_TO_RESOLVE_NAME_REFERENCE__AT_PATH_', [
+          ref,
+          element.path,
+        ]),
+      );
+    }
+    final path = element.path;
+    for (
+      var index = elements.indexOf(element) + 1;
+      index < elements.length;
+      index++
+    ) {
+      final e = elements[index];
+      if (e.path.startsWith('$path.')) {
+        // we only want direct children, not all descendants
+        if (!e.path.substring(path.length + 1).contains('.')) res.add(e);
+      } else {
+        break;
+      }
+    }
+    if (res.isEmpty && chaseTypes) {
+      // no in-line children: walk into the type's
+      src = null;
+      final types = element.types;
+      if (type != null) {
+        src = await fetchTypeDefinition(type);
+      } else if (types.isEmpty) {
+        throw DefinitionException(
+          "No defined children and no type information on element "
+          "'${element.id}'",
+        );
+      } else if (types.length > 1) {
+        // HL7 (since 2025-08-27): pretend it is an Element
+        src = await fetchTypeDefinition('Element');
+      } else if (types[0].profiles.length > 1) {
+        throw DefinitionException(
+          'No defined children and multiple possible type profiles '
+          "'${element.typeSummary}' on element '${element.id}'",
+        );
+      } else if (types[0].hasProfile) {
+        src = await findProfile(types[0].profiles[0]);
+        if (src == null) {
+          throw DefinitionException(
+            "No defined children and unknown type profile '"
+            "${element.typeSummary}' on element '${element.id}'",
+          );
+        }
+      } else {
+        src = await fetchTypeDefinition(types[0].workingCode);
+        if (src == null) {
+          throw DefinitionException(
+            "No defined children and unknown type '${element.typeSummary}' "
+            "on element '${element.id}'",
+          );
+        }
+      }
+      final scd = await getChildMap(src!, snapshotOf(src).first, false);
+      res = scd.list;
+    }
+    final result = SourcedChildDefinitions(src, res);
+    _childMapCache[cacheKey] = result;
+    return result;
   }
 
   /// HL7's ContextUtilities.generateSnapshot: makes [p]'s snapshot from its
@@ -1730,6 +1865,16 @@ class ProfileUtilities {
       sd = await findProfile(sd['baseDefinition'] as String?);
     }
     return false;
+  }
+
+  /// HL7's ElementDefinition.copy() while a snapshot is generated, which
+  /// copies user data too (Base.setCopyUserData(true)): the copy keeps the
+  /// differential element it came from.
+  Json copyElement(Json e) {
+    final c = deepCopy(e);
+    final src = diffSource[e];
+    if (src != null) diffSource[c] = src;
+    return c;
   }
 
   List<Json> _cloneDiff(List<Json> source) {
