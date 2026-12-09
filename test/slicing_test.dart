@@ -189,9 +189,11 @@ void main() {
       expect(
         errors(r),
         contains(
+          // HL7's _DT_Fixed_Wrong: "Value is '{0}' but is fixed to '{1}'
+          // in the profile {2}".
           contains(
-            'Observation.valueQuantity.code: Value "min" does not match the '
-            'fixed value: /min',
+            "Observation.valueQuantity.code: Value is 'min' but is fixed to "
+            "'/min' in the profile",
           ),
         ),
       );

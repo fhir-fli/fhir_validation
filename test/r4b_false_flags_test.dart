@@ -772,4 +772,125 @@ void main() {
       expect(contextErrors(r), [message]);
     });
   });
+
+  group('a fixed or pattern value of a complex type', () {
+    // HL7's InstanceValidator.checkFixedValue (hapifhir/org.hl7.fhir.core
+    // 89a4df6d), messages from its Messages.properties. Only primitive
+    // fixed and pattern values were checked before 0.13.11. The profiles
+    // are the R4B core ones in test/fixtures/r4b: cholesterol fixes
+    // Observation.code and referenceRange.high (Quantity, value 4.5 only);
+    // triglyceride gives Observation.code as a pattern.
+    const cholesterol = 'http://hl7.org/fhir/StructureDefinition/cholesterol';
+    const triglyceride = 'http://hl7.org/fhir/StructureDefinition/triglyceride';
+    const loinc = 'http://loinc.org';
+    const cholesterolName =
+        'Cholesterol [Moles/\u200bvolume] in Serum or Plasma';
+    const triglycerideName =
+        'Triglyceride [Moles/\u200bvolume] in Serum or Plasma';
+    Map<String, dynamic> observation(
+      String profile,
+      List<Map<String, dynamic>> codings, {
+      Map<String, dynamic>? high,
+    }) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [profile],
+      },
+      'status': 'final',
+      'code': {'coding': codings},
+      'subject': {'reference': 'Patient/a'},
+      'valueQuantity': {
+        'value': 6.3,
+        'unit': 'mmol/L',
+        'system': 'http://unitsofmeasure.org',
+        'code': 'mmol/L',
+      },
+      'referenceRange': [
+        {
+          'high': high ?? {'value': 4.5},
+        },
+      ],
+    };
+    List<String> fixedErrors(ValidationResults r) => [
+      for (final e in errors(r))
+        if (e.contains('fixed') ||
+            e.contains('pattern') ||
+            e.contains('Expected ') ||
+            e.contains('Missing element'))
+          e,
+    ];
+
+    test('the fixed CodeableConcept and Quantity, exactly', () async {
+      final r = await validate(
+        observation(cholesterol, [
+          {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+        ]),
+      );
+      expect(fixedErrors(r), isEmpty);
+    });
+    test('a second coding breaks a fixed CodeableConcept', () async {
+      final r = await validate(
+        observation(cholesterol, [
+          {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+          {'system': 'http://example.org', 'code': 'x'},
+        ]),
+      );
+      // Terminology_TX_Coding_Count.
+      expect(
+        fixedErrors(r),
+        contains('Observation.code: Expected 1 but found 2 coding elements'),
+      );
+    });
+    test('a fixed Quantity has nothing the profile leaves out', () async {
+      final r = await validate(
+        observation(
+          cholesterol,
+          [
+            {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+          ],
+          high: {'value': 4.5, 'unit': 'mmol/L'},
+        ),
+      );
+      // Profile_VAL_NotAllowed.
+      const message =
+          'Observation.referenceRange[0].high.unit: The element unit is '
+          'present in the instance but not allowed in the applicable fixed '
+          'value specified in profile';
+      expect(fixedErrors(r), [message]);
+    });
+    test('a pattern takes extra codings and text', () async {
+      final r = await validate(
+        observation(triglyceride, [
+            {'system': 'http://example.org', 'code': 'x'},
+            {'system': loinc, 'code': '35217-9', 'display': triglycerideName},
+          ])
+          ..['code'] = {
+            'coding': [
+              {'system': 'http://example.org', 'code': 'x'},
+              {'system': loinc, 'code': '35217-9', 'display': triglycerideName},
+            ],
+            'text': 'TG',
+          },
+      );
+      expect(fixedErrors(r), isEmpty);
+    });
+    test('a pattern coding that is not there is an error', () async {
+      final r = await validate(
+        observation(triglyceride, [
+          {'system': loinc, 'code': '2571-8'},
+        ]),
+      );
+      // TYPE_CHECKS_PATTERN_CC.
+      expect(
+        fixedErrors(r),
+        contains(
+          startsWith(
+            'Observation.code: The pattern [system $loinc, code 35217-9, and '
+            "display '$triglycerideName'] defined in the profile "
+            '$triglyceride',
+          ),
+        ),
+      );
+    });
+  });
 }

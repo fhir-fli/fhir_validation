@@ -3,6 +3,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
     show ConceptIndex, FHIRPathEngine, codeInFilter, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/validation/fixed_value.dart';
 
 /// The checks one walk of an instance makes.
 enum InstanceCheck {
@@ -865,7 +866,7 @@ class _Walker {
         );
       }
       await _checkRegex(element, type, primitive, value, node);
-      _checkFixedAndPattern(definitions.url, element, value, node);
+      _checkFixed(definitions, element, node);
       _checkRange(definitions.url, primitive, element, value, node);
       _checkLength(element, _fhirTypeOf(element, type), value, node);
     }
@@ -976,35 +977,29 @@ class _Walker {
     return null;
   }
 
-  /// ElementDefinition.fixed[x] (StructureDefinition-ElementDefinition.json,
-  /// hl7.fhir.r4b.core#4.3.0): "Specifies a value that SHALL be exactly the
-  /// value for this element in the instance". pattern[x], same file: "When
-  /// pattern[x] is used to constrain a primitive, it means that the value
-  /// provided in the pattern[x] must match the instance value exactly."
-  /// The pattern was matched as a regular expression.
-  void _checkFixedAndPattern(
-    String? url,
-    ElementNode element,
-    Object? value,
-    LiteralNode node,
-  ) {
-    for (final (name, label) in const [
-      ('fixed', 'fixed value'),
-      ('pattern', 'required pattern'),
-    ]) {
+  /// ElementDefinition.fixed[x] and pattern[x], read 2026-12-09 in
+  /// StructureDefinition-ElementDefinition.json, hl7.fhir.r4b.core#4.3.0:
+  /// fixed, "Specifies a value that SHALL be exactly the value  for this
+  /// element in the instance"; pattern, "Specifies a value that the value in
+  /// the instance SHALL follow - that is, any value in the pattern must be
+  /// found in the instance". Checked as HL7's
+  /// InstanceValidator.checkFixedValue checks them ([FixedValues]), on
+  /// primitive values and complex ones alike.
+  void _checkFixed(Definitions definitions, ElementNode element, Node node) {
+    for (final (name, pattern) in const [('fixed', false), ('pattern', true)]) {
       final required = element.node.getChildByName(name);
-      if (required == null || !required.isPrimitive) continue;
-      final expected = required.primitiveValue;
-      if (expected != null && '$value' != expected) {
-        results.addResult(
-          node,
-          withUrlIfExists(
-            'Value "$value" does not match the $label: $expected',
-            url,
-          ),
-          Severity.error,
-        );
-      }
+      if (required == null) continue;
+      final url = definitions.url ?? '';
+      FixedValues((n, m) => results.addResult(n, m, Severity.error)).check(
+        node,
+        required,
+        required.fhirType,
+        fixedSource: url,
+        propName:
+            element.node.getChildByName('sliceName')?.primitiveValue ?? name,
+        pattern: pattern,
+        context: '$url#${idOf(element)}',
+      );
     }
   }
 
@@ -1128,6 +1123,9 @@ class _Walker {
           );
         }
         continue;
+      }
+      if (_does(InstanceCheck.structure)) {
+        _checkFixed(definitions, element, item);
       }
       final reference = element.contentReference;
       if (reference != null) {
