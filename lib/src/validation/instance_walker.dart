@@ -573,7 +573,21 @@ class _Walker {
     }
     final model = this.model;
     if (itemDefinitions != null) {
-      // Values in slices: each by its own definition, the slice's.
+      // Values in slices: each by its own definition, the slice's. Every
+      // sliced primitive is a single value[x] or effective[x] (census of
+      // ~/.fhir/packages, 2026-12-07: 48 of 11,844 sliced elements, all
+      // max 1), checked with its `_name` part as one element.
+      if (_isPrimitive(type)) {
+        if (itemDefinitions.isNotEmpty) {
+          await _invariants(
+            definitions,
+            itemDefinitions.first,
+            valueProperty,
+            partner,
+          );
+        }
+        return;
+      }
       final value = valueProperty?.value;
       final items =
           value is ArrayNode ? value.children : [if (value != null) value];
@@ -596,21 +610,44 @@ class _Walker {
       }
       return;
     }
-    if (_does(InstanceCheck.invariants) &&
-        model != null &&
-        valueProperty != null &&
-        element.constraints.isNotEmpty) {
-      await validateInvariants(
-        model: model,
-        url: definitions.url,
-        node: valueProperty,
-        element: element,
-        results: results,
-        resourceCache: cache,
-        root: root,
-        elements: definitions.elements,
-      );
+    await _invariants(
+      definitions,
+      element,
+      valueProperty,
+      _isPrimitive(type) ? partner : null,
+    );
+  }
+
+  /// The constraints of [element] on its value, and, for a primitive, its
+  /// `_name` part ([partner]): HL7's JsonParser joins the two into one
+  /// element, and InstanceValidator (hapifhir/org.hl7.fhir.core 89a4df6d)
+  /// runs checkInvariants on every element it walks, one with only a
+  /// `_name` part included.
+  Future<void> _invariants(
+    Definitions definitions,
+    ElementNode element,
+    PropertyNode? valueProperty,
+    PropertyNode? partner,
+  ) async {
+    final model = this.model;
+    final node = valueProperty ?? partner;
+    if (!_does(InstanceCheck.invariants) ||
+        model == null ||
+        node == null ||
+        element.constraints.isEmpty) {
+      return;
     }
+    await validateInvariants(
+      model: model,
+      url: definitions.url,
+      node: node,
+      element: element,
+      results: results,
+      resourceCache: cache,
+      root: root,
+      elements: definitions.elements,
+      partner: partner,
+    );
   }
 
   // ---------------------------------------------------------------------

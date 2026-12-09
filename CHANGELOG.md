@@ -1,5 +1,21 @@
 # fhir_validation
 
+## [0.13.7]
+
+- A primitive's value and its `_name` part are checked as one element,
+  as HL7's JsonParser joins them and InstanceValidator runs
+  checkInvariants on every element it walks (hapifhir/org.hl7.fhir.core
+  89a4df6d): ele-1 now fails on `_birthDate: {"id": "x"}` and holds on a
+  value given only by extensions. In a list (`given: ["a", null]`,
+  `_given: [null, {...}]`) the two arrays line up by position; the null
+  placeholder no longer gives "Unable to determine context type". With
+  fhir_r4/r5/r6 before 0.15.2, ele-1 fails falsely on an extension-only
+  value, as those models' primitives listed no children.
+- Run over all 3,022 R4B core examples, with fhir_r4 0.15.2 both before
+  and after: 2,526 clean, 496 with errors, none thrown, in both runs; no
+  error added or removed. fhir_r4 0.15.2 alone (0.13.6 on 0.15.1 against
+  0.13.6 on 0.15.2) changed nothing either.
+
 ## [0.13.6]
 
 - A required slice of an element that has no value at all is reported, as
