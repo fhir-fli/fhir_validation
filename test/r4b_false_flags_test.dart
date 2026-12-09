@@ -1488,4 +1488,47 @@ void main() {
       );
     });
   });
+
+  group("a profile on an element's type", () {
+    // HL7's InstanceValidator.checkChildByDefinition checks a value against
+    // the profile its type names (ElementDefinition.type.profile) in place
+    // of the type. R4B Observation.referenceRange.low is a Quantity with
+    // profile SimpleQuantity, which forbids comparator (max 0, sqty-1).
+    // HL7 validator_cli 7.0.2 reports both for the first case below
+    // (output read 2026-12-09).
+    Map<String, dynamic> observation(Map<String, dynamic> low) => {
+      'resourceType': 'Observation',
+      'status': 'final',
+      'code': {'text': 'x'},
+      'valueQuantity': {'value': 6.3},
+      'referenceRange': [
+        {'low': low},
+      ],
+    };
+
+    test('a comparator is not allowed on a SimpleQuantity', () async {
+      final r = await validate(observation({'value': 1, 'comparator': '>'}));
+      const cardinality =
+          'Observation.referenceRange[0].low.comparator: Too many elements '
+          'for: Observation.referenceRange[0].low.comparator. maximum '
+          'allowed is 0. (from '
+          'http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0)';
+      const invariant =
+          'Observation.referenceRange[0].low: Invariant violation: The '
+          'comparator is not used on a SimpleQuantity (sqty-1) (from '
+          'http://hl7.org/fhir/StructureDefinition/SimpleQuantity|4.3.0)';
+      expect(errors(r), unorderedEquals([cardinality, invariant]));
+    });
+    test('a SimpleQuantity without one is clean', () async {
+      final r = await validate(observation({'value': 1, 'unit': 'mmol/L'}));
+      expect(errors(r), isEmpty);
+    });
+    test("Observation.value[x]'s Quantity has no profile", () async {
+      final r = await validate(
+        observation({'value': 1})
+          ..['valueQuantity'] = {'value': 6.3, 'comparator': '<'},
+      );
+      expect(errors(r), isEmpty);
+    });
+  });
 }

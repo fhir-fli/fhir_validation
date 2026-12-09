@@ -1230,7 +1230,29 @@ class _Walker {
                   isModifier: property.key?.value == 'modifierExtension',
                 )
                 : null;
-        final typeDefinitions = own ?? await definitionsOf(type);
+        // A profile on the type (Observation.referenceRange.low:
+        // SimpleQuantity) is what the value is checked against, in place
+        // of its type, as HL7's checkChildByDefinition does.
+        final profiles =
+            own == null ? _typeProfiles(element, type) : const <String>[];
+        if (profiles.length > 1) {
+          if (_does(InstanceCheck.structure)) {
+            await _againstProfiles(item, profiles, definitions.url);
+          }
+          continue;
+        }
+        final typeDefinitions =
+            own ??
+            (profiles.isEmpty
+                ? await definitionsOf(type)
+                : await definitionsAt(profiles.single));
+        if (typeDefinitions == null && profiles.isNotEmpty) {
+          if (_does(InstanceCheck.structure)) {
+            // Validation_VAL_Unknown_Profile.
+            _error(item, 'Unknown profile ${profiles.single}', definitions.url);
+          }
+          continue;
+        }
         if (typeDefinitions == null) {
           if (_does(InstanceCheck.structure)) {
             _error(
@@ -1251,12 +1273,104 @@ class _Walker {
           await walker.rootConstraints(item, own, type);
           continue;
         }
-        await object(item, typeDefinitions, type);
-        await rootConstraints(item, typeDefinitions, type);
+        final typeRoot = profiles.isEmpty ? type : _rootIdOf(typeDefinitions);
+        await object(item, typeDefinitions, typeRoot);
+        await rootConstraints(item, typeDefinitions, typeRoot);
       }
       if (_does(InstanceCheck.bindings)) {
         await _bindCoded(definitions, element, type, item);
       }
+    }
+  }
+
+  /// The profiles ElementDefinition.type gives for [type] on [element], as
+  /// HL7's checkChildByDefinition gathers them: every profile of a single
+  /// type; for a choice, the first profile of the type the value has,
+  /// never a Reference's.
+  List<String> _typeProfiles(ElementNode element, String type) {
+    final types = element.types;
+    if (types.length == 1) return types.single.profiles;
+    for (final t in types) {
+      if (t.code == type && t.code != 'Reference' && t.profiles.isNotEmpty) {
+        return [t.profiles.first];
+      }
+    }
+    return const [];
+  }
+
+  String _rootIdOf(Definitions definitions) {
+    final first = rootOf(definitions);
+    return first == null ? '' : idOf(first);
+  }
+
+  /// A value whose type names several profiles, checked as HL7 checks it:
+  /// against each; one that holds gives its messages; none,
+  /// Validation_VAL_Profile_NoMatch and each profile's errors marked with
+  /// the profile; more than one, Validation_VAL_Profile_MultipleMatches.
+  Future<void> _againstProfiles(
+    ObjectNode item,
+    List<String> profiles,
+    String? url,
+  ) async {
+    final good = <String, ValidationResults>{};
+    final bad = <String, ValidationResults>{};
+    for (final profile in profiles) {
+      final definitions = await definitionsAt(profile);
+      final first = definitions == null ? null : rootOf(definitions);
+      if (definitions == null || first == null) {
+        // Validation_VAL_Unknown_Profile.
+        _error(item, 'Unknown profile $profile', url);
+        continue;
+      }
+      final scratch = ValidationResults();
+      final walker =
+          _Walker(model, cache, root, scratch, checks)
+            .._types.addAll(_types)
+            .._sliceTests = _sliceTests
+            .._engines = _engines
+            .._logical = _logical
+            .._parentOf = _parentOf
+            .._elementOf = _elementOf;
+      await walker.object(item, definitions, idOf(first));
+      await walker.rootConstraints(item, definitions, idOf(first));
+      (scratch.hasErrors ? bad : good)[profile] = scratch;
+    }
+    void addMarked(String profile, ValidationResults found) {
+      final name = profile.substring(profile.lastIndexOf('/') + 1);
+      results.combineResults(
+        ValidationResults()
+          ..results.addAll([
+            for (final r in found.results)
+              ValidationDiagnostics(
+                r.path,
+                '${r.diagnostics} (validating against $profile [$name])',
+                r.severity,
+                line: r.line,
+                column: r.column,
+              ),
+          ]),
+      );
+    }
+
+    if (good.length == 1) {
+      results.combineResults(good.values.single);
+    } else if (good.isEmpty) {
+      final sorted = [...profiles]..sort();
+      _error(
+        item,
+        'Unable to find a match for the specified profile among choices: '
+        '${sorted.join(', ')}',
+        url,
+      );
+      bad.forEach(addMarked);
+    } else {
+      results.addResult(
+        item,
+        'Found multiple matching profiles among ${good.length} choices: '
+        '${good.keys.join(', ')}',
+        Severity.warning,
+      );
+      good.forEach(addMarked);
     }
   }
 
