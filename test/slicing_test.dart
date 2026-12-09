@@ -18,7 +18,7 @@ void main() {
   for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
     cache.see(
       JsonNode.resource(
-        jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
       ),
     );
   }
@@ -189,9 +189,11 @@ void main() {
       expect(
         errors(r),
         contains(
+          // HL7's _DT_Fixed_Wrong: "Value is '{0}' but is fixed to '{1}'
+          // in the profile {2}".
           contains(
-            'Observation.valueQuantity.code: Value "min" does not match the '
-            'fixed value: /min',
+            "Observation.valueQuantity.code: Value is 'min' but is fixed to "
+            "'/min' in the profile",
           ),
         ),
       );
@@ -217,7 +219,7 @@ void main() {
       ...extra,
     };
     final patient =
-        jsonDecode(
+        fhirJsonDecode(
               File(
                 'test/fixtures/r4b/StructureDefinition-Patient.json',
               ).readAsStringSync(),

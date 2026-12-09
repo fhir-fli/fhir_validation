@@ -3,6 +3,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
     show ConceptIndex, FHIRPathEngine, codeInFilter, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/validation/fixed_value.dart';
 
 /// The checks one walk of an instance makes.
 enum InstanceCheck {
@@ -830,6 +831,24 @@ class _Walker {
       }
       await _checkLiteral(definitions, element, type, item);
     }
+    // fixed[x] and pattern[x] on each value, with the id and extensions its
+    // partner carries; a value given by its partner alone is still there.
+    if (structure) {
+      final values =
+          value is ArrayNode ? value.children : [if (value != null) value];
+      final count =
+          values.length > partners.length ? values.length : partners.length;
+      for (var i = 0; i < count; i++) {
+        final item = i < values.length ? values[i] : null;
+        final partnerItem = hasPartner(i) ? partners[i] : null;
+        final noValue =
+            item == null || (item is LiteralNode && item.value == null);
+        if (item is! LiteralNode? || (noValue && partnerItem == null)) {
+          continue;
+        }
+        await _checkFixed(definitions, element, item, partner: partnerItem);
+      }
+    }
 
     // The id and extensions of each value, checked as the primitive type's
     // own definition gives them. A FHIRPath system type (Resource.id,
@@ -865,7 +884,6 @@ class _Walker {
         );
       }
       await _checkRegex(element, type, primitive, value, node);
-      _checkFixedAndPattern(definitions.url, element, value, node);
       _checkRange(definitions.url, primitive, element, value, node);
       _checkLength(element, _fhirTypeOf(element, type), value, node);
     }
@@ -976,36 +994,80 @@ class _Walker {
     return null;
   }
 
-  /// ElementDefinition.fixed[x] (StructureDefinition-ElementDefinition.json,
-  /// hl7.fhir.r4b.core#4.3.0): "Specifies a value that SHALL be exactly the
-  /// value for this element in the instance". pattern[x], same file: "When
-  /// pattern[x] is used to constrain a primitive, it means that the value
-  /// provided in the pattern[x] must match the instance value exactly."
-  /// The pattern was matched as a regular expression.
-  void _checkFixedAndPattern(
-    String? url,
+  /// ElementDefinition.fixed[x] and pattern[x], read 2026-12-09 in
+  /// StructureDefinition-ElementDefinition.json, hl7.fhir.r4b.core#4.3.0:
+  /// fixed, "Specifies a value that SHALL be exactly the value  for this
+  /// element in the instance"; pattern, "Specifies a value that the value in
+  /// the instance SHALL follow - that is, any value in the pattern must be
+  /// found in the instance". Checked as HL7's
+  /// InstanceValidator.checkFixedValue checks them ([FixedValues]), on
+  /// primitive values and complex ones alike.
+  Future<void> _checkFixed(
+    Definitions definitions,
     ElementNode element,
-    Object? value,
-    LiteralNode node,
-  ) {
-    for (final (name, label) in const [
-      ('fixed', 'fixed value'),
-      ('pattern', 'required pattern'),
-    ]) {
+    Node? node, {
+    Node? partner,
+  }) async {
+    for (final (name, pattern) in const [('fixed', false), ('pattern', true)]) {
       final required = element.node.getChildByName(name);
-      if (required == null || !required.isPrimitive) continue;
-      final expected = required.primitiveValue;
-      if (expected != null && '$value' != expected) {
-        results.addResult(
-          node,
-          withUrlIfExists(
-            'Value "$value" does not match the $label: $expected',
-            url,
-          ),
-          Severity.error,
-        );
+      if (required == null) continue;
+      final url = definitions.url ?? '';
+      FixedValues(
+        (n, m) => results.addResult(n, m, Severity.error),
+        repeating: await _repeatingIn(required),
+      ).check(
+        node,
+        required,
+        partner: partner,
+        fixedPartner: _fixedPartnerOf(element, name),
+        fixedSource: url,
+        propName:
+            element.node.getChildByName('sliceName')?.primitiveValue ?? name,
+        pattern: pattern,
+        context: '$url#${idOf(element)}',
+      );
+    }
+  }
+
+  /// The repeating elements (`CodeableConcept.coding`) of the types inside
+  /// a typed fixed value, from their definitions' max. A JSON value shows
+  /// its lists itself, so it needs none.
+  Future<Set<String>> _repeatingIn(FhirNode fixed) async {
+    final found = <String>{};
+    final seen = <String>{};
+    Future<void> visit(FhirNode node) async {
+      if (node is JsonNode || node.isPrimitive) return;
+      final type = node.fhirType;
+      if (seen.add(type)) {
+        final typeDefinitions = await definitionsOf(type);
+        for (final e in typeDefinitions?.elements.values ?? <ElementNode>[]) {
+          final path = e.path;
+          if (path.startsWith('$type.') &&
+              !path.substring(type.length + 1).contains('.') &&
+              e.max != null &&
+              e.max != '1' &&
+              e.max != '0') {
+            final child = path.substring(type.length + 1);
+            found.add('$type.${child.replaceFirst('[x]', '')}');
+          }
+        }
+      }
+      for (final name in node.listChildrenNames()) {
+        for (final child in node.getChildrenByName(name)) {
+          await visit(child);
+        }
       }
     }
+
+    await visit(fixed);
+    return found;
+  }
+
+  /// The `_fixedCode` (or `_patternCode`) object that carries a primitive
+  /// fixed or pattern value's id and extensions.
+  FhirNode? _fixedPartnerOf(ElementNode element, String name) {
+    final partner = element.node.getChildByName('_$name');
+    return partner == null || partner.isPrimitive ? null : partner;
   }
 
   /// ElementDefinition.maxLength, as HL7's InstanceValidator.checkPrimitive
@@ -1128,6 +1190,9 @@ class _Walker {
           );
         }
         continue;
+      }
+      if (_does(InstanceCheck.structure)) {
+        await _checkFixed(definitions, element, item);
       }
       final reference = element.contentReference;
       if (reference != null) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fhir_node/fhir_node.dart';
+import 'package:fhir_r4/fhir_r4.dart' as r4;
 import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:test/test.dart';
@@ -18,7 +19,7 @@ void main() {
   for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
     cache.see(
       JsonNode.resource(
-        jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
       ),
     );
   }
@@ -770,6 +771,721 @@ void main() {
           'Patient._id.extension[0]: Extensions are not allowed on '
           "Resource.id ('$dar')";
       expect(contextErrors(r), [message]);
+    });
+  });
+
+  group('a fixed or pattern value of a complex type', () {
+    // HL7's InstanceValidator.checkFixedValue (hapifhir/org.hl7.fhir.core
+    // 89a4df6d), messages from its Messages.properties. Only primitive
+    // fixed and pattern values were checked before 0.13.12. The profiles
+    // are the R4B core ones in test/fixtures/r4b: cholesterol fixes
+    // Observation.code and referenceRange.high (Quantity, value 4.5 only);
+    // triglyceride gives Observation.code as a pattern.
+    const cholesterol = 'http://hl7.org/fhir/StructureDefinition/cholesterol';
+    const triglyceride = 'http://hl7.org/fhir/StructureDefinition/triglyceride';
+    const loinc = 'http://loinc.org';
+    const cholesterolName =
+        'Cholesterol [Moles/\u200bvolume] in Serum or Plasma';
+    const triglycerideName =
+        'Triglyceride [Moles/\u200bvolume] in Serum or Plasma';
+    Map<String, dynamic> observation(
+      String profile,
+      List<Map<String, dynamic>> codings, {
+      Map<String, dynamic>? high,
+    }) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [profile],
+      },
+      'status': 'final',
+      'code': {'coding': codings},
+      'subject': {'reference': 'Patient/a'},
+      'valueQuantity': {
+        'value': 6.3,
+        'unit': 'mmol/L',
+        'system': 'http://unitsofmeasure.org',
+        'code': 'mmol/L',
+      },
+      'referenceRange': [
+        {
+          'high': high ?? {'value': 4.5},
+        },
+      ],
+    };
+    List<String> fixedErrors(ValidationResults r) => [
+      for (final e in errors(r))
+        if (e.contains('fixed') ||
+            e.contains('pattern') ||
+            e.contains('Expected ') ||
+            e.contains('Missing element') ||
+            e.contains('count mismatch'))
+          e,
+    ];
+
+    test('the fixed CodeableConcept and Quantity, exactly', () async {
+      final r = await validate(
+        observation(cholesterol, [
+          {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+        ]),
+      );
+      expect(fixedErrors(r), isEmpty);
+    });
+    test('a second coding breaks a fixed CodeableConcept', () async {
+      final r = await validate(
+        observation(cholesterol, [
+          {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+          {'system': 'http://example.org', 'code': 'x'},
+        ]),
+      );
+      // Terminology_TX_Coding_Count.
+      expect(
+        fixedErrors(r),
+        contains('Observation.code: Expected 1 but found 2 coding elements'),
+      );
+    });
+    test('a fixed Quantity has nothing the profile leaves out', () async {
+      final r = await validate(
+        observation(
+          cholesterol,
+          [
+            {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+          ],
+          high: {'value': 4.5, 'unit': 'mmol/L'},
+        ),
+      );
+      // Profile_VAL_NotAllowed.
+      const message =
+          'Observation.referenceRange[0].high.unit: The element unit is '
+          'present in the instance but not allowed in the applicable fixed '
+          'value specified in profile';
+      expect(fixedErrors(r), [message]);
+    });
+    test('a pattern takes extra codings and text', () async {
+      final r = await validate(
+        observation(triglyceride, [
+            {'system': 'http://example.org', 'code': 'x'},
+            {'system': loinc, 'code': '35217-9', 'display': triglycerideName},
+          ])
+          ..['code'] = {
+            'coding': [
+              {'system': 'http://example.org', 'code': 'x'},
+              {'system': loinc, 'code': '35217-9', 'display': triglycerideName},
+            ],
+            'text': 'TG',
+          },
+      );
+      expect(fixedErrors(r), isEmpty);
+    });
+    test('a pattern coding that is not there is an error', () async {
+      final r = await validate(
+        observation(triglyceride, [
+          {'system': loinc, 'code': '2571-8'},
+        ]),
+      );
+      // TYPE_CHECKS_PATTERN_CC.
+      expect(
+        fixedErrors(r),
+        contains(
+          startsWith(
+            'Observation.code: The pattern [system $loinc, code 35217-9, and '
+            "display '$triglycerideName'] defined in the profile "
+            '$triglyceride',
+          ),
+        ),
+      );
+    });
+
+    // Profiles made here from the R4B core definitions in
+    // test/fixtures/r4b, each with one fixed or pattern value added.
+    Map<String, dynamic> fixture(String name) =>
+        fhirJsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-$name.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    String profile(
+      String from,
+      String url,
+      String elementId,
+      String key,
+      Object value, {
+      Map<String, Object>? also,
+      bool typed = false,
+    }) {
+      final sd =
+          fixture(from)
+            ..['url'] = url
+            ..['derivation'] = 'constraint'
+            ..['baseDefinition'] =
+                'http://hl7.org/fhir/StructureDefinition/$from'
+            ..remove('differential');
+      final elements =
+          (sd['snapshot'] as Map<String, dynamic>)['element'] as List<dynamic>;
+      for (final e in elements.cast<Map<String, dynamic>>()) {
+        if (e['id'] == elementId) {
+          e[key] = value;
+          if (also != null) e.addAll(also);
+        }
+      }
+      cache.see(
+        typed ? r4.StructureDefinition.fromJson(sd) : JsonNode.resource(sd),
+      );
+      return url;
+    }
+
+    Map<String, dynamic> patient(String url, Map<String, dynamic> parts) => {
+      'resourceType': 'Patient',
+      'meta': {
+        'profile': [url],
+      },
+      ...parts,
+    };
+
+    test('a fixed name counts its given names apart from its family', () async {
+      // HL7 gathers family and given into one list (its
+      // Element.getNamedChildren appends to the list it is handed, and
+      // checkHumanName hands the same list to each part), so it counts this
+      // name's family among its given names. Each part is counted alone.
+      final url = profile(
+        'Patient',
+        'http://example.org/fixed-name',
+        'Patient.name',
+        'fixedHumanName',
+        {
+          'family': 'Ng',
+          'given': ['Ana'],
+        },
+      );
+      final ok = await validate(
+        patient(url, {
+          'name': [
+            {
+              'family': 'Ng',
+              'given': ['Ana'],
+            },
+          ],
+        }),
+      );
+      expect(fixedErrors(ok), isEmpty);
+      final r = await validate(
+        patient(url, {
+          'name': [
+            {
+              'family': 'Ng',
+              'given': ['Ana', 'B'],
+            },
+          ],
+        }),
+      );
+      // Fixed_Type_Checks_DT_Name_Given.
+      const given = 'Patient.name[0]: Expected 1 but found 2 given elements';
+      expect(fixedErrors(r), [given]);
+    });
+
+    test('a fixed code takes no extensions; a pattern code may', () async {
+      const extension = {
+        'extension': [
+          {
+            'url': 'http://hl7.org/fhir/StructureDefinition/data-absent-reason',
+            'valueCode': 'unknown',
+          },
+        ],
+      };
+      final fixed = profile(
+        'Patient',
+        'http://example.org/fixed-gender',
+        'Patient.gender',
+        'fixedCode',
+        'female',
+      );
+      final r = await validate(
+        patient(fixed, {'gender': 'female', '_gender': extension}),
+      );
+      // Extension_EXT_Fixed_Banned.
+      const banned =
+          'Patient.gender: No extensions allowed, as the specified fixed '
+          "value doesn't contain any extensions";
+      expect(fixedErrors(r), [banned]);
+      final pattern = profile(
+        'Patient',
+        'http://example.org/pattern-gender',
+        'Patient.gender',
+        'patternCode',
+        'female',
+      );
+      final p = await validate(
+        patient(pattern, {'gender': 'female', '_gender': extension}),
+      );
+      expect(fixedErrors(p), isEmpty);
+    });
+
+    test('a fixed decimal written as an integer is matched as text', () async {
+      // R4B decimal precision is part of the value, and HL7 compares the
+      // text: 100.0 is not the 100 the profile fixes.
+      final url = profile(
+        'cholesterol',
+        'http://example.org/fixed-high',
+        'Observation.referenceRange.high',
+        'fixedQuantity',
+        {'value': 100},
+      );
+      final codings = [
+        {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+      ];
+      final ok = await validate(
+        observation(url, codings, high: {'value': 100}),
+      );
+      expect(fixedErrors(ok), isEmpty);
+      final r = await validate(
+        observation(url, codings, high: {'value': 100.0}),
+      );
+      // _DT_Fixed_Wrong.
+      final wrong =
+          "Observation.referenceRange[0].high.value: Value is '100.0' but is "
+          "fixed to '100' in the profile "
+          '$url|4.3.0#Observation.referenceRange.high';
+      expect(fixedErrors(r), [wrong]);
+    });
+
+    test('a fixed part that is not there is missing', () async {
+      final r = await validate(
+        observation(
+          cholesterol,
+          [
+            {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+          ],
+          high: {'unit': 'mmol/L'},
+        ),
+      );
+      // Profile_VAL_MissingElement and Profile_VAL_NotAllowed.
+      const missing =
+          'Observation.referenceRange[0].high.value: Missing element '
+          "'value' - required by fixed value assigned in profile "
+          '$cholesterol|4.3.0';
+      const notAllowed =
+          'Observation.referenceRange[0].high.unit: The element unit is '
+          'present in the instance but not allowed in the applicable '
+          'fixed value specified in profile';
+      expect(fixedErrors(r), unorderedEquals([missing, notAllowed]));
+    });
+
+    const absent = 'http://hl7.org/fhir/StructureDefinition/data-absent-reason';
+    Map<String, dynamic> absentBecause(String code) => {
+      'url': absent,
+      'valueCode': code,
+    };
+
+    test(
+      "a primitive's fixed extensions, in a JSON or a typed definition",
+      () async {
+        // A typed definition (the R4B model) holds the extensions on the
+        // primitive itself; JSON holds them in `_fixedCode`.
+        for (final typed in [false, true]) {
+          final url = profile(
+            'Patient',
+            'http://example.org/fixed-gender-ext-$typed',
+            'Patient.gender',
+            'fixedCode',
+            'female',
+            also: {
+              '_fixedCode': {
+                'extension': [absentBecause('unknown')],
+              },
+            },
+            typed: typed,
+          );
+          final same = await validate(
+            patient(url, {
+              'gender': 'female',
+              '_gender': {
+                'extension': [absentBecause('unknown')],
+              },
+            }),
+          );
+          expect(fixedErrors(same), isEmpty, reason: 'typed: $typed');
+          final other = await validate(
+            patient(url, {
+              'gender': 'female',
+              '_gender': {
+                'extension': [absentBecause('asked-unknown')],
+              },
+            }),
+          );
+          // _DT_Fixed_Wrong, on the extension's value.
+          final wrong =
+              'Patient._gender.extension[0].valueCode: Value is '
+              "'asked-unknown' but is fixed to 'unknown' in the profile "
+              '$url|4.3.0#Patient.gender';
+          expect(fixedErrors(other), [wrong], reason: 'typed: $typed');
+          final none = await validate(patient(url, {'gender': 'female'}));
+          // Extension_EXT_Count_Mismatch.
+          const mismatch =
+              'Patient.gender: Extensions count mismatch: expected 1 but '
+              'found 0';
+          expect(fixedErrors(none), [mismatch], reason: 'typed: $typed');
+        }
+      },
+    );
+
+    test('a pattern finds each of its given names, in any order', () async {
+      // pattern[x], read 2026-12-09 in StructureDefinition-
+      // ElementDefinition.json (hl7.fhir.r4b.core#4.3.0): "each element
+      // provided in the pattern[x] array must (recursively) match at least
+      // one element from the instance array". HL7 wants the same count and
+      // order for HumanName parts.
+      final url = profile(
+        'Patient',
+        'http://example.org/pattern-given',
+        'Patient.name',
+        'patternHumanName',
+        {
+          'given': ['Ana'],
+        },
+      );
+      final ok = await validate(
+        patient(url, {
+          'name': [
+            {
+              'given': ['B', 'Ana'],
+            },
+          ],
+        }),
+      );
+      expect(fixedErrors(ok), isEmpty);
+      final r = await validate(
+        patient(url, {
+          'name': [
+            {
+              'given': ['B'],
+            },
+          ],
+        }),
+      );
+      // PATTERN_CHECK_STRING.
+      expect(fixedErrors(r), [
+        startsWith(
+          'Patient.name[0]: The pattern [Ana] defined in the profile '
+          '$url|4.3.0 not found.',
+        ),
+      ]);
+    });
+
+    test("a pattern's events and extensions may come with others", () async {
+      final url = profile(
+        'Observation',
+        'http://example.org/pattern-timing',
+        'Observation.effective[x]',
+        'patternTiming',
+        {
+          'extension': [absentBecause('unknown')],
+          'event': ['2020-01-01'],
+        },
+      );
+      final r = await validate({
+        'resourceType': 'Observation',
+        'meta': {
+          'profile': [url],
+        },
+        'status': 'final',
+        'code': {'text': 'x'},
+        'effectiveTiming': {
+          'extension': [
+            absentBecause('unknown'),
+            {'url': 'http://example.org/other', 'valueString': 'y'},
+          ],
+          'event': ['2019-01-01', '2020-01-01'],
+        },
+      });
+      expect(fixedErrors(r), isEmpty);
+    });
+
+    test('parts HL7 leaves out are compared too', () async {
+      // HL7's checkTiming hands Timing.repeat to a check with no case for
+      // it, and checkAddress and checkContactPoint skip Address.type and
+      // ContactPoint.rank. fixed[x], read 2026-12-09 in StructureDefinition-
+      // ElementDefinition.json (hl7.fhir.r4b.core#4.3.0): "all values must
+      // be an exact match".
+      final url = profile(
+        'Observation',
+        'http://example.org/fixed-timing',
+        'Observation.effective[x]',
+        'fixedTiming',
+        {
+          'repeat': {'frequency': 2, 'period': 1, 'periodUnit': 'd'},
+        },
+      );
+      Future<List<String>> timing(int frequency) async => fixedErrors(
+        await validate({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          'effectiveTiming': {
+            'repeat': {'frequency': frequency, 'period': 1, 'periodUnit': 'd'},
+          },
+        }),
+      );
+      expect(await timing(2), isEmpty);
+      final frequency =
+          "Observation.effectiveTiming.repeat.frequency: Value is '3' but is "
+          "fixed to '2' in the profile $url|4.3.0#Observation.effective[x]";
+      expect(await timing(3), [frequency]);
+
+      final address = profile(
+        'Patient',
+        'http://example.org/fixed-address',
+        'Patient.address',
+        'fixedAddress',
+        {'type': 'postal', 'postalCode': '30322'},
+      );
+      final sameAddress = await validate(
+        patient(address, {
+          'address': [
+            {'type': 'postal', 'postalCode': '30322'},
+          ],
+        }),
+      );
+      expect(fixedErrors(sameAddress), isEmpty);
+      final otherAddress = await validate(
+        patient(address, {
+          'address': [
+            {'type': 'physical', 'postalCode': '30303'},
+          ],
+        }),
+      );
+      final type =
+          "Patient.address[0].type: Value is 'physical' but is fixed to "
+          "'postal' in the profile $address|4.3.0#Patient.address";
+      final postalCode =
+          "Patient.address[0].postalCode: Value is '30303' but is fixed to "
+          "'30322' in the profile $address|4.3.0#Patient.address";
+      expect(fixedErrors(otherAddress), unorderedEquals([type, postalCode]));
+
+      final telecom = profile(
+        'Patient',
+        'http://example.org/fixed-telecom',
+        'Patient.telecom',
+        'fixedContactPoint',
+        {'system': 'phone', 'rank': 1},
+      );
+      final r = await validate(
+        patient(telecom, {
+          'telecom': [
+            {'system': 'phone', 'rank': 2},
+          ],
+        }),
+      );
+      final rank =
+          "Patient.telecom[0].rank: Value is '2' but is fixed to '1' in the "
+          'profile $telecom|4.3.0#Patient.telecom';
+      expect(fixedErrors(r), [rank]);
+    });
+
+    test('a pattern address line that is not there is reported', () async {
+      // HL7 builds this message into a list it then drops.
+      final url = profile(
+        'Patient',
+        'http://example.org/pattern-line',
+        'Patient.address',
+        'patternAddress',
+        {
+          'line': ['1 Main St'],
+        },
+      );
+      final r = await validate(
+        patient(url, {
+          'address': [
+            {
+              'line': ['2 Oak Ave'],
+            },
+          ],
+        }),
+      );
+      expect(fixedErrors(r), [
+        startsWith(
+          'Patient.address[0]: The pattern [1 Main St] defined in the '
+          'profile $url|4.3.0 not found.',
+        ),
+      ]);
+    });
+
+    test("a decimal's written text counts where both sides keep it", () async {
+      // validateFhirString walks the text as written. The definitions here
+      // are read with fhirJsonDecode (fhir_node), which keeps cholesterol's
+      // fixed `4.5` as written, so `4.50` is not it, as HL7 also reports
+      // (tool/hl7_cases, o9). A typed definition keeps the text too. A
+      // fixed value held as a Dart double (JSON read with jsonDecode) has
+      // lost its text, so there the same number matches.
+      Future<List<String>> high(String url) async {
+        final resource = jsonEncode({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {
+            'coding': [
+              {'system': loinc, 'code': '35200-5', 'display': cholesterolName},
+            ],
+          },
+          'referenceRange': [
+            {
+              'high': {'value': 'FOUR'},
+            },
+          ],
+        }).replaceFirst('"FOUR"', '4.50');
+        return fixedErrors(
+          await engine.validateFhirString(
+            structureToValidate: resource,
+            resourceCache: cache,
+          ),
+        );
+      }
+
+      String written(String url) =>
+          "Observation.referenceRange[0].high.value: Value is '4.50' but is "
+          "fixed to '4.5' in the profile "
+          '$url|4.3.0#Observation.referenceRange.high';
+      final typed = profile(
+        'cholesterol',
+        'http://example.org/typed-cholesterol',
+        'Observation.referenceRange.high',
+        'fixedQuantity',
+        {'value': 4.5},
+        typed: true,
+      );
+      expect(await high(typed), [written(typed)]);
+      expect(await high(cholesterol), [written(cholesterol)]);
+      final number = profile(
+        'cholesterol',
+        'http://example.org/number-cholesterol',
+        'Observation.referenceRange.high',
+        'fixedQuantity',
+        {'value': 4.5},
+      );
+      expect(await high(number), isEmpty);
+    });
+
+    test(
+      'a complex fixed value on a choice the instance gave as text',
+      () async {
+        // HL7 validator_cli 7.0.2 compares part by part and finds each fixed
+        // part missing (tool/hl7_cases, o13).
+        final url = profile(
+          'Observation',
+          'http://example.org/fixed-value-quantity',
+          'Observation.value[x]',
+          'fixedQuantity',
+          {'value': 4.5, 'unit': 'mg'},
+        );
+        final r = await validate({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          'valueString': 'hello',
+        });
+        String missing(String part) =>
+            "Observation.valueString.$part: Missing element '$part' - "
+            'required by fixed value assigned in profile $url|4.3.0';
+        expect(
+          fixedErrors(r),
+          unorderedEquals([missing('value'), missing('unit')]),
+        );
+      },
+    );
+
+    test('a fixed part given only by its extensions', () async {
+      final url = profile(
+        'Patient',
+        'http://example.org/fixed-family-absent',
+        'Patient.name',
+        'fixedHumanName',
+        {
+          '_family': {
+            'extension': [absentBecause('unknown')],
+          },
+        },
+      );
+      final same = await validate(
+        patient(url, {
+          'name': [
+            {
+              '_family': {
+                'extension': [absentBecause('unknown')],
+              },
+            },
+          ],
+        }),
+      );
+      expect(fixedErrors(same), isEmpty);
+      final r = await validate(
+        patient(url, {
+          'name': [
+            {'text': 'x'},
+          ],
+        }),
+      );
+      const missing =
+          "Patient.name[0].family: Missing element 'family' - required by "
+          'fixed value assigned in profile '
+          'http://example.org/fixed-family-absent|4.3.0';
+      const text =
+          'Patient.name[0].text: The element text is present in the instance '
+          'but not allowed in the applicable fixed value specified in profile';
+      expect(fixedErrors(r), unorderedEquals([missing, text]));
+    });
+
+    test('a fixed list of one, in a JSON or a typed definition', () async {
+      // A typed value does not show that coding repeats; its definition
+      // does. Both give HL7's Terminology_TX_Coding_Count.
+      for (final typed in [false, true]) {
+        final url = profile(
+          'Observation',
+          'http://example.org/fixed-code-one-$typed',
+          'Observation.code',
+          'fixedCodeableConcept',
+          {
+            'coding': [
+              {'system': loinc, 'code': '35200-5'},
+            ],
+          },
+          typed: typed,
+        );
+        final r = await validate({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+        });
+        expect(
+          fixedErrors(r),
+          contains('Observation.code: Expected 1 but found 0 coding elements'),
+          reason: 'typed: $typed',
+        );
+      }
+    });
+
+    test('a JSON null is reported once, not again as a fixed value', () async {
+      final url = profile(
+        'Patient',
+        'http://example.org/fixed-gender-null',
+        'Patient.gender',
+        'fixedCode',
+        'female',
+      );
+      final r = await validate(patient(url, {'gender': null}));
+      expect(
+        errors(r),
+        isNot(contains(contains("Value is 'null' but is fixed to"))),
+      );
     });
   });
 }

@@ -1,5 +1,44 @@
 # fhir_validation
 
+## [0.13.12]
+
+- fixed[x] and pattern[x] are checked on every type, by the rule
+  ElementDefinition gives (fixed: "an exact match"; pattern: "each element
+  provided in the pattern[x] array must (recursively) match at least one
+  element from the instance array"), with HL7's messages
+  (InstanceValidator.checkFixedValue, hapifhir/org.hl7.fhir.core
+  89a4df6d). Only primitive values were checked before. A primitive's id
+  and extensions count too, from its `_x` partner or, in a typed
+  definition, the primitive itself.
+- The primitive message is now HL7's (`Value is 'x' but is fixed to 'y' in
+  the profile url#id`) for fixed and pattern alike, in place of our two.
+- `validateFhirString` walks the text it is given. It used to decode and
+  re-encode it, so `4.50` reached the checks as `4.5`, and lines and
+  columns pointed into the re-encoded text. `validateFhirMap` still has
+  only numbers.
+- Where HL7 reports differently, on purpose (each in fixed_value.dart):
+  HL7 compares a fixed list of parts for 15 types, so it skips
+  Address.type, ContactPoint.rank, Timing.code and more, and says
+  "Unhandled fixed value type" for Timing.repeat; it wants a pattern's
+  given names, events and extensions in the same count and order; its
+  HumanName check shares one list among the parts, so a name equal to the
+  fixed one fails; it reads postal codes from `zip`; it drops a pattern
+  address line not found; it names the parent element in the message.
+- A fixed decimal is compared as written, as HL7 does (`4.50` is not
+  `4.5`; `4` is not `4.0`), when the definition keeps its text: read with
+  fhir_node's `fhirJsonDecode`, or typed. Read with `jsonDecode` it is a
+  Dart double whose text is gone, so the same number matches. The tools
+  and tests now read definitions with `fhirJsonDecode`.
+- Measured: tool/hl7_cases (21 cases, validator_cli 7.0.2 output beside
+  ours) differ only as listed above. Two fresh reviews; every finding is
+  fixed with a test that failed before. A fresh review's mutations of each
+  rule each fail a test. The 3,022 R4B examples (2,510 clean, 512 with
+  errors) and 82 US Core 3.1.0 examples (42 claim a profile with a
+  complex fixed or pattern value) give the same results as 0.13.11.
+- `tool/validate_examples.dart` and `tool/time_examples.dart` validate
+  each file's text and read definitions with `fhirJsonDecode`. fhir_node
+  ^0.6.2.
+
 ## [0.13.11]
 
 - ElementDefinition.maxLength is checked, as HL7's

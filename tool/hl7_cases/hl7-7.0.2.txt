@@ -1,0 +1,228 @@
+FHIR Validation tool Version 7.0.2 (Git# de3463393298). Built 2026-10-15T16:42:38.193Z (54 days old)
+  Java:   17.0.21.1 from /usr/lib/jvm/java-17-openjdk-amd64 on amd64 (64bit). 14664MB available
+  Paths:  Current = /home/grey/.cache/claude-tmp/claude-1000/s/823995842797/scratchpad/hl7work, Package Cache = /home/grey/.fhir/packages
+  Params: in/o10-timing-equal.json in/o11-timing-frequency-differs.json in/o12-pattern-timing-extras.json in/o13-fixed-quantity-given-string.json in/o14-high-4-against-4.0.json in/o1-high-100.json in/o2-high-100.0.json in/o3-cholesterol-exact.json in/o4-second-coding.json in/o5-unit-not-fixed.json in/o6-value-missing.json in/o7-pattern-extra-coding.json in/o8-pattern-coding-missing.json in/o9-cholesterol-4.50.json in/p1-name-equal.json in/p2-name-extra-given.json in/p3-fixed-code-extension.json in/p4-pattern-code-extension.json in/p5-pattern-given-other-first.json in/p6-address-equal.json in/p7-address-type-differs.json -version 4.3.0 -tx n/a -ig ig
+  Locale: United States/US
+  Jurisdiction: United States of America
+Loading
+  Loading FHIR v4.3.0 from hl7.fhir.r4b.core#4.3.0
+  Load hl7.terminology.r4#6.2.0 - 4288 resources (00:08.214)
+  Load hl7.fhir.uv.extensions.r4#5.2.0 - 759 resources (00:02.834)
+  Loaded FHIR - 8372 resources (00:00.001)
+  Terminology Cache at /tmp/default-tx-cache/r4
+  Terminology server null - Version n/a: No Terminology Server (00:00.013)
+  Load hl7.terminology#7.5.0 - 4190 resources (00:01.343)
+  Load hl7.terminology.r5#7.5.0 - 4190 resources (00:00.320)
+  Load hl7.fhir.uv.extensions#5.4.1 - 885 resources (00:01.458)
+  Load ig - 10 resources (00:00.130)
+  Package Summary: [hl7.fhir.r4b.core#4.3.0, hl7.fhir.xver-extensions#0.1.0, hl7.terminology.r4#6.2.0, hl7.fhir.uv.extensions.r4#5.2.0, hl7.terminology#7.5.0, hl7.terminology.r5#7.5.0, hl7.fhir.uv.extensions#5.4.1]
+  Get set... 
+  ...go! (00:01.757)
+Cached new session. Cache size = 1
+Sources to validate: in/o10-timing-equal.jsonin/o11-timing-frequency-differs.jsonin/o12-pattern-timing-extras.jsonin/o13-fixed-quantity-given-string.jsonin/o14-high-4-against-4.0.jsonin/o1-high-100.jsonin/o2-high-100.0.jsonin/o3-cholesterol-exact.jsonin/o4-second-coding.jsonin/o5-unit-not-fixed.jsonin/o6-value-missing.jsonin/o7-pattern-extra-coding.jsonin/o8-pattern-coding-missing.jsonin/o9-cholesterol-4.50.jsonin/p1-name-equal.jsonin/p2-name-extra-given.jsonin/p3-fixed-code-extension.jsonin/p4-pattern-code-extension.jsonin/p5-pattern-given-other-first.jsonin/p6-address-equal.jsonin/p7-address-type-differs.json
+Validating
+  Validate in/o10-timing-equal.json
+ 00:00.488
+  Validate in/o11-timing-frequency-differs.json
+ 00:00.074
+  Validate in/o12-pattern-timing-extras.json
+ 00:00.878
+  Validate in/o13-fixed-quantity-given-string.json
+ 00:00.075
+  Validate in/o14-high-4-against-4.0.json
+ 00:00.042
+  Validate in/o1-high-100.json
+ 00:00.036
+  Validate in/o2-high-100.0.json
+ 00:00.051
+  Validate in/o3-cholesterol-exact.json
+ 00:00.037
+  Validate in/o4-second-coding.json
+ 00:00.036
+  Validate in/o5-unit-not-fixed.json
+ 00:00.034
+  Validate in/o6-value-missing.json
+ 00:00.040
+  Validate in/o7-pattern-extra-coding.json
+ 00:00.038
+  Validate in/o8-pattern-coding-missing.json
+ 00:00.043
+  Validate in/o9-cholesterol-4.50.json
+ 00:00.032
+  Validate in/p1-name-equal.json
+ 00:00.028
+  Validate in/p2-name-extra-given.json
+ 00:00.030
+  Validate in/p3-fixed-code-extension.json
+ 00:00.039
+  Validate in/p4-pattern-code-extension.json
+ 00:00.046
+  Validate in/p5-pattern-given-other-first.json
+ 00:00.034
+  Validate in/p6-address-equal.json
+ 00:00.026
+  Validate in/p7-address-type-differs.json
+ 00:00.026
+Done. Times: Loading: 00:16.252, validation: 00:02.156 (#21). Memory = 630Mb
+
+-- in/o10-timing-equal.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation.effective.ofType(Timing).repeat.periodUnit (line 25, col21): Unable to validate code without using server because: Resolved system http://unitsofmeasure.org (v3.0.1), but the definition doesn't include any codes, so the code has not been validated, validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Error @ Observation.effective.ofType(Timing).repeat (line 22, col4): Unhandled fixed value type Timing.repeat, validating against http://example.org/fixed-timing|4.3.0
+--------------------------------------------------------------------
+
+-- in/o11-timing-frequency-differs.json --------------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation.effective.ofType(Timing).repeat.periodUnit (line 25, col21): Unable to validate code without using server because: Resolved system http://unitsofmeasure.org (v3.0.1), but the definition doesn't include any codes, so the code has not been validated, validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Error @ Observation.effective.ofType(Timing).repeat (line 22, col4): Unhandled fixed value type Timing.repeat, validating against http://example.org/fixed-timing|4.3.0
+------------------------------------------------------------------------------------
+
+-- in/o12-pattern-timing-extras.json -----------------------------------------
+*FAILURE*: 4 errors, 2 warnings, 0 notes
+  Error @ Observation.effective.ofType(Timing).extension[1] (line 27, col5): The extension http://example.org/other could not be found so is not allowed here, validating against Base FHIR Standard
+  Error @ Observation.effective.ofType(Timing).extension[1].url (line 28, col38): Example URLs are not allowed in this context (http://example.org/other), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Error @ Observation.effective.ofType(Timing) (line 21, col3): Expected 1 but found 2 event elements, validating against http://example.org/pattern-timing|4.3.0
+  Error @ Observation.effective.ofType(Timing) (line 21, col3): Extensions count mismatch: expected 1 but found 2, validating against http://example.org/pattern-timing|4.3.0
+------------------------------------------------------------------------------
+
+-- in/o13-fixed-quantity-given-string.json -----------------------------------------------
+*FAILURE*: 2 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.value.ofType(string).value (line 21, col24): Missing element 'value' - required by fixed value assigned in profile http://example.org/fixed-value-quantity|4.3.0, validating against http://example.org/fixed-value-quantity|4.3.0
+  Error @ Observation.value.ofType(string).unit (line 21, col24): Missing element 'unit' - required by fixed value assigned in profile http://example.org/fixed-value-quantity|4.3.0, validating against http://example.org/fixed-value-quantity|4.3.0
+------------------------------------------------------------------------------------------
+
+-- in/o14-high-4-against-4.0.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.referenceRange[0].high.value (line 24, col15): Value is '4' but is fixed to '4.0' in the profile http://example.org/fixed-high-4.0|4.3.0#Observation.referenceRange, validating against http://example.org/fixed-high-4.0|4.3.0
+--------------------------------------------------------------------------
+
+-- in/o1-high-100.json ----------------------------------------
+Success: 0 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+---------------------------------------------------------------
+
+-- in/o2-high-100.0.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.referenceRange[0].high.value (line 24, col19): Value is '100.0' but is fixed to '100' in the profile http://example.org/fixed-high|4.3.0#Observation.referenceRange, validating against http://example.org/fixed-high|4.3.0
+-----------------------------------------------------------------
+
+-- in/o3-cholesterol-exact.json ----------------------------------------
+Success: 0 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+------------------------------------------------------------------------
+
+-- in/o4-second-coding.json ----------------------------------------
+*FAILURE*: 2 errors, 3 warnings, 0 notes
+  Error @ Observation.code.coding[1].system (line 17, col35): Example URLs are not allowed in this context (http://example.org), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.code (line 9, col3): Expected 1 but found 2 coding elements, validating against Base FHIR Standard
+--------------------------------------------------------------------
+
+-- in/o5-unit-not-fixed.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.referenceRange[0].high.unit (line 25, col21): The element unit is present in the instance but not allowed in the applicable fixed value specified in profile, validating against Base FHIR Standard
+---------------------------------------------------------------------
+
+-- in/o6-value-missing.json ----------------------------------------
+*FAILURE*: 2 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.referenceRange[0].high.value (line 23, col5): Missing element 'value' - required by fixed value assigned in profile http://hl7.org/fhir/StructureDefinition/cholesterol|4.3.0, validating against Base FHIR Standard
+  Error @ Observation.referenceRange[0].high.unit (line 24, col21): The element unit is present in the instance but not allowed in the applicable fixed value specified in profile, validating against Base FHIR Standard
+--------------------------------------------------------------------
+
+-- in/o7-pattern-extra-coding.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Error @ Observation.code.coding[0].system (line 12, col35): Example URLs are not allowed in this context (http://example.org), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+---------------------------------------------------------------------------
+
+-- in/o8-pattern-coding-missing.json -----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.code (line 9, col3): The pattern [system http://loinc.org, code 35217-9, and display 'Triglyceride [Moles/￢ﾀﾋvolume] in Serum or Plasma'] defined in the profile http://hl7.org/fhir/StructureDefinition/triglyceride|4.3.0 not found. Issues: [ValidationMessage[level=ERROR,type=VALUE,location=Observation.code.coding.code,message=Value is '2571-8' but is fixed to '35217-9' in the profile http://hl7.org/fhir/StructureDefinition/triglyceride|4.3.0#Observation], ValidationMessage[level=ERROR,type=VALUE,location=Observation.code.coding.display,message=Missing element 'display' - required by fixed value assigned in profile http://hl7.org/fhir/StructureDefinition/triglyceride|4.3.0]], validating against Base FHIR Standard
+------------------------------------------------------------------------------
+
+-- in/o9-cholesterol-4.50.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.referenceRange[0].high.value (line 24, col18): Value is '4.50' but is fixed to '4.5' in the profile http://hl7.org/fhir/StructureDefinition/cholesterol|4.3.0#Observation.referenceRange, validating against Base FHIR Standard
+-----------------------------------------------------------------------
+
+-- in/p1-name-equal.json ----------------------------------------
+*FAILURE*: 3 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Error @ Patient.name[0] (line 9, col4): Expected 1 but found 2 given elements, validating against http://example.org/fixed-name|4.3.0
+  Error @ Patient.name[0] (line 9, col4): Expected 0 but found 2 prefix elements, validating against http://example.org/fixed-name|4.3.0
+  Error @ Patient.name[0] (line 9, col4): Expected 0 but found 2 suffix elements, validating against http://example.org/fixed-name|4.3.0
+-----------------------------------------------------------------
+
+-- in/p2-name-extra-given.json ----------------------------------------
+*FAILURE*: 3 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Error @ Patient.name[0] (line 9, col4): Expected 1 but found 3 given elements, validating against http://example.org/fixed-name|4.3.0
+  Error @ Patient.name[0] (line 9, col4): Expected 0 but found 3 prefix elements, validating against http://example.org/fixed-name|4.3.0
+  Error @ Patient.name[0] (line 9, col4): Expected 0 but found 3 suffix elements, validating against http://example.org/fixed-name|4.3.0
+-----------------------------------------------------------------------
+
+-- in/p3-fixed-code-extension.json ----------------------------------------
+*FAILURE*: 1 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Error @ Patient.gender (line 8, col20): No extensions allowed, as the specified fixed value doesn't contain any extensions, validating against http://example.org/fixed-gender|4.3.0
+---------------------------------------------------------------------------
+
+-- in/p4-pattern-code-extension.json -----------------------------------------
+Success: 0 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+------------------------------------------------------------------------------
+
+-- in/p5-pattern-given-other-first.json --------------------------------------------
+*FAILURE*: 1 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Error @ Patient.name[0] (line 9, col4): Expected 1 but found 2 given elements, validating against http://example.org/pattern-given|4.3.0
+------------------------------------------------------------------------------------
+
+-- in/p6-address-equal.json ----------------------------------------
+*FAILURE*: 1 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Error @ Patient.address[0].zip (line 9, col4): Missing element 'postalCode' - required by fixed value assigned in profile http://example.org/fixed-address|4.3.0, validating against http://example.org/fixed-address|4.3.0
+--------------------------------------------------------------------
+
+-- in/p7-address-type-differs.json ----------------------------------------
+*FAILURE*: 1 errors, 1 warnings, 0 notes
+  Warning @ Patient (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Error @ Patient.address[0].zip (line 9, col4): Missing element 'postalCode' - required by fixed value assigned in profile http://example.org/fixed-address|4.3.0, validating against http://example.org/fixed-address|4.3.0
+---------------------------------------------------------------------------
+
+Done. Times: Loading: 00:16.252, validation: 00:02.156 (#21). Max Memory = 14Gb

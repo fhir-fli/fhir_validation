@@ -261,7 +261,9 @@ void main() {
       final diagnostics = results.results.map((r) => r.diagnostics).toList();
       expect(
         diagnostics,
-        contains(contains('does not match the required pattern')),
+        // HL7's message for a pattern too (_DT_Fixed_Wrong, "Value is
+        // '{0}' but is fixed to '{1}' in the profile {2}").
+        contains(contains("Value is 'no spaces' but is fixed to")),
       );
       expect(
         diagnostics,
@@ -303,7 +305,7 @@ void main() {
       expect(await check('.*'), isEmpty);
       expect(
         await check('anything'),
-        contains(contains('does not match the required pattern: .*')),
+        contains(contains("Value is 'anything' but is fixed to '.*'")),
       );
     });
 

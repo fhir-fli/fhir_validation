@@ -7,7 +7,6 @@
 // pays for looking up the definitions it needs; the later runs show the
 // cost once those are cached. Each line: file, bytes, ms run 1, 2, 3,
 // errors. R4B only (the r4Validation model).
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:fhir_node/fhir_node.dart';
@@ -31,7 +30,8 @@ Future<void> main(List<String> args) async {
     if (!f.path.endsWith('.json')) continue;
     final Object? json;
     try {
-      json = jsonDecode(f.readAsStringSync());
+      // Decimals keep their written text (fhir_node's fhirJsonDecode).
+      json = fhirJsonDecode(f.readAsStringSync());
     } on FormatException {
       continue;
     }
@@ -55,8 +55,8 @@ Future<void> main(List<String> args) async {
     var errors = 0;
     for (var run = 0; run < 3; run++) {
       final watch = Stopwatch()..start();
-      final r = await engine.validateFhirMap(
-        structureToValidate: jsonDecode(text) as Map<String, dynamic>,
+      final r = await engine.validateFhirString(
+        structureToValidate: text,
         resourceCache: cache,
       );
       times.add(watch.elapsedMilliseconds);
