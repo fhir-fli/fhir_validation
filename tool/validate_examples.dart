@@ -13,7 +13,6 @@
 // extensible binding reports as a warning, so only this shows it).
 // Run it before and after a change to see what the change did to examples
 // HL7 published as valid. R4B only (the r4Validation model).
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:fhir_node/fhir_node.dart';
@@ -34,7 +33,8 @@ Future<void> main(List<String> args) async {
     if (!f.path.endsWith('.json')) continue;
     final Object? json;
     try {
-      json = jsonDecode(f.readAsStringSync());
+      // Decimals keep their written text (fhir_node's fhirJsonDecode).
+      json = fhirJsonDecode(f.readAsStringSync());
     } on FormatException {
       continue;
     }

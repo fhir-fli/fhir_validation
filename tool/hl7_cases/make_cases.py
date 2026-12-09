@@ -124,3 +124,15 @@ observation('o12-pattern-timing-extras', ptiming, chol, effectiveTiming={
     'extension': absent['extension'] + [
         {'url': 'http://example.org/other', 'valueString': 'y'}],
     'event': ['2019-01-01', '2020-01-01']})
+vq = profile('Observation', 'fixed-value-quantity', 'Observation.value[x]',
+             'fixedQuantity', {'value': 4.5, 'unit': 'mg'})
+observation('o13-fixed-quantity-given-string', vq, chol,
+            valueString='hello')
+four = profile('cholesterol', 'fixed-high-4.0',
+               'Observation.referenceRange.high', 'fixedQuantity',
+               {'value': 'FOUR'})
+with open(f'{OUT}/ig/StructureDefinition-fixed-high-4.0.json') as f:
+    text = f.read().replace('"FOUR"', '4.0')
+with open(f'{OUT}/ig/StructureDefinition-fixed-high-4.0.json', 'w') as f:
+    f.write(text)
+observation('o14-high-4-against-4.0', four, chol, {'value': 4})

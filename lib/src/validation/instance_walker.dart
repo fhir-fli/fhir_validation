@@ -841,10 +841,12 @@ class _Walker {
       for (var i = 0; i < count; i++) {
         final item = i < values.length ? values[i] : null;
         final partnerItem = hasPartner(i) ? partners[i] : null;
-        if (item is! LiteralNode? || (item == null && partnerItem == null)) {
+        final noValue =
+            item == null || (item is LiteralNode && item.value == null);
+        if (item is! LiteralNode? || (noValue && partnerItem == null)) {
           continue;
         }
-        _checkFixed(definitions, element, item, partner: partnerItem);
+        await _checkFixed(definitions, element, item, partner: partnerItem);
       }
     }
 
@@ -1000,17 +1002,20 @@ class _Walker {
   /// found in the instance". Checked as HL7's
   /// InstanceValidator.checkFixedValue checks them ([FixedValues]), on
   /// primitive values and complex ones alike.
-  void _checkFixed(
+  Future<void> _checkFixed(
     Definitions definitions,
     ElementNode element,
     Node? node, {
     Node? partner,
-  }) {
+  }) async {
     for (final (name, pattern) in const [('fixed', false), ('pattern', true)]) {
       final required = element.node.getChildByName(name);
       if (required == null) continue;
       final url = definitions.url ?? '';
-      FixedValues((n, m) => results.addResult(n, m, Severity.error)).check(
+      FixedValues(
+        (n, m) => results.addResult(n, m, Severity.error),
+        repeating: await _repeatingIn(required),
+      ).check(
         node,
         required,
         partner: partner,
@@ -1022,6 +1027,40 @@ class _Walker {
         context: '$url#${idOf(element)}',
       );
     }
+  }
+
+  /// The repeating elements (`CodeableConcept.coding`) of the types inside
+  /// a typed fixed value, from their definitions' max. A JSON value shows
+  /// its lists itself, so it needs none.
+  Future<Set<String>> _repeatingIn(FhirNode fixed) async {
+    final found = <String>{};
+    final seen = <String>{};
+    Future<void> visit(FhirNode node) async {
+      if (node is JsonNode || node.isPrimitive) return;
+      final type = node.fhirType;
+      if (seen.add(type)) {
+        final typeDefinitions = await definitionsOf(type);
+        for (final e in typeDefinitions?.elements.values ?? <ElementNode>[]) {
+          final path = e.path;
+          if (path.startsWith('$type.') &&
+              !path.substring(type.length + 1).contains('.') &&
+              e.max != null &&
+              e.max != '1' &&
+              e.max != '0') {
+            final child = path.substring(type.length + 1);
+            found.add('$type.${child.replaceFirst('[x]', '')}');
+          }
+        }
+      }
+      for (final name in node.listChildrenNames()) {
+        for (final child in node.getChildrenByName(name)) {
+          await visit(child);
+        }
+      }
+    }
+
+    await visit(fixed);
+    return found;
   }
 
   /// The `_fixedCode` (or `_patternCode`) object that carries a primitive
@@ -1153,7 +1192,7 @@ class _Walker {
         continue;
       }
       if (_does(InstanceCheck.structure)) {
-        _checkFixed(definitions, element, item);
+        await _checkFixed(definitions, element, item);
       }
       final reference = element.contentReference;
       if (reference != null) {

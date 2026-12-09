@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:fhir_node/fhir_node.dart';
@@ -29,7 +28,7 @@ void main() {
   for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
     cache.see(
       JsonNode.resource(
-        jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
       ),
     );
   }

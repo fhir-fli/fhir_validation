@@ -46,11 +46,16 @@ import 'package:fhir_validation/fhir_validation.dart';
 ///   has lost its written text (`1.50` reads back `1.5`), so it matches the
 ///   same number; given as text, as HL7 does, it must match the text.
 class FixedValues {
-  /// Reports each error to [report].
-  FixedValues(this.report);
+  /// Reports each error to [report]. [repeating] names the repeating
+  /// elements of typed fixed values (`CodeableConcept.coding`), which a
+  /// typed value does not show (a list of one reads like a single value).
+  FixedValues(this.report, {this.repeating = const {}});
 
   /// Where an error goes: the node it is on, and its message.
   final void Function(Node node, String message) report;
+
+  /// `Type.element` for each element that repeats.
+  final Set<String> repeating;
 
   /// Checks [value] (absent when null) against [fixed], under [parent].
   /// For a primitive, [partner] and [fixedPartner] are the `_name` objects
@@ -69,7 +74,9 @@ class FixedValues {
   }) {
     final hasValue =
         !(value == null || (value is LiteralNode && value.value == null));
-    final focus = hasValue ? value : (partner ?? value);
+    // A JSON null with no partner is no value: the structure check reports
+    // it, and here it is absent.
+    final focus = hasValue ? value : partner;
     final fixedEmpty = _isEmpty(fixed) && _isEmpty(fixedPartner);
     if (fixedEmpty && focus == null) return true;
     if (fixedEmpty) {
@@ -133,9 +140,10 @@ class FixedValues {
           ok;
     }
     if (focus is! ObjectNode) {
-      // A primitive or an array where the fixed value is complex: the
-      // structure check reports the shape.
-      return false;
+      // A primitive where the fixed value is complex (a choice whose type
+      // list allows both): HL7 compares part by part and finds each fixed
+      // part missing.
+      return _parts(null, [fixed], _presentNames(fixed), focus, args);
     }
     final ok = _parts(focus, [fixed], _presentNames(fixed), focus, args);
     return _extensions(
@@ -161,27 +169,39 @@ class FixedValues {
     var ok = true;
     final matched = <String>{};
     for (final name in names) {
-      final fixedItems = [
-        for (final f in fixeds) ...f.getChildrenByName(name),
+      final values = [for (final f in fixeds) ...f.getChildrenByName(name)];
+      final fixedPartners = [
+        for (final f in fixeds)
+          if (f is JsonNode) ...f.getChildrenByName('_$name'),
       ];
-      if (fixedItems.isEmpty) continue;
-      final key = holder == null ? null : _keyFor(holder, name, fixedItems);
+      // A part given by its `_name` partner alone stands as a value.
+      final count =
+          values.length > fixedPartners.length
+              ? values.length
+              : fixedPartners.length;
+      if (count == 0) continue;
+      final fixedItems = <FhirNode?>[
+        ...values,
+        for (var i = values.length; i < count; i++) null,
+      ];
+      final key = holder == null ? null : _keyFor(holder, name, values);
       if (key != null) matched.add(key);
       final instance =
           key == null || holder == null
               ? const <(Node?, Node?)>[]
               : _items(holder, key);
-      final fixedPartners = [
-        for (final f in fixeds)
-          if (f is JsonNode) ...f.getChildrenByName('_$name'),
-      ];
       final isList =
-          fixedItems.length > 1 ||
+          count > 1 ||
           instance.length > 1 ||
           (key != null && holder?.getPropertyNode(key) is ArrayNode) ||
           fixeds.any(
-            (f) => f is JsonNode && f.value is Map && f.json[name] is List,
+            (f) =>
+                (f is JsonNode &&
+                    f.value is Map &&
+                    (f.json[name] is List || f.json['_$name'] is List)) ||
+                (f is! JsonNode && repeating.contains('${f.fhirType}.$name')),
           );
+      final shownName = key ?? _missingName(fixeds, name, values);
       if (!isList) {
         final (v, p) = instance.isEmpty ? (null, null) : instance.single;
         ok =
@@ -189,7 +209,7 @@ class FixedValues {
               v,
               fixedItems.single,
               fixedSource: fixedSource,
-              propName: name,
+              propName: shownName,
               pattern: pattern,
               context: context,
               parent: focus,
@@ -199,7 +219,9 @@ class FixedValues {
             ok;
         continue;
       }
-      ok = _list(focus, name, instance, fixedItems, fixedPartners, args) && ok;
+      ok =
+          _list(focus, shownName, instance, fixedItems, fixedPartners, args) &&
+          ok;
     }
     if (pattern || holder == null) return ok;
     for (final property in holder.children) {
@@ -248,7 +270,7 @@ class FixedValues {
     Node focus,
     String name,
     List<(Node?, Node?)> items,
-    List<FhirNode> fixedItems,
+    List<FhirNode?> fixedItems,
     List<FhirNode> fixedPartners,
     (String, bool, String) args,
   ) {
@@ -290,7 +312,10 @@ class FixedValues {
       var found = false;
       for (final (v, p) in items) {
         final errors = <String>[];
-        FixedValues((n, m) => errors.add('${n.path}: $m')).check(
+        FixedValues(
+          (n, m) => errors.add('${n.path}: $m'),
+          repeating: repeating,
+        ).check(
           v,
           fixedItem,
           fixedSource: fixedSource,
@@ -308,7 +333,11 @@ class FixedValues {
         issues.addAll(errors);
       }
       if (!found) {
-        report(focus, _notFound(name, fixedItem, fixedSource, issues));
+        final shown = fixedItem ?? _at(fixedPartners, f);
+        report(
+          focus,
+          _notFound(name, shown, fixedSource, issues),
+        );
         ok = false;
       }
     }
@@ -319,13 +348,14 @@ class FixedValues {
   /// (and _CC_US) for a coding, PATTERN_CHECK_STRING for anything else.
   static String _notFound(
     String name,
-    FhirNode item,
+    FhirNode? item,
     String fixedSource,
     List<String> issues,
   ) {
     final listed = '[${issues.join(', ')}]';
     if (name == 'coding') {
-      String? part(String n) => _first(item, n)?.primitiveValue;
+      String? part(String n) =>
+          item == null ? null : _first(item, n)?.primitiveValue;
       final s = part('system');
       final c = part('code');
       final d = part('display');
@@ -337,7 +367,8 @@ class FixedValues {
               '$us] defined in the profile $fixedSource not found. '
               'Issues: $listed';
     }
-    return 'The pattern [${_render(item)}] defined in the profile '
+    return 'The pattern [${item == null ? '' : _render(item)}] defined in '
+        'the profile '
         '$fixedSource not found. Issues: $listed';
   }
 
@@ -418,6 +449,7 @@ class FixedValues {
         holder.getPropertyNode('_$name') != null) {
       return name;
     }
+    if (fixedItems.isEmpty) return null;
     final type = fixedItems.first.fhirType;
     if (type.isEmpty) return null;
     final typed = '$name${type[0].toUpperCase()}${type.substring(1)}';
@@ -447,16 +479,39 @@ class FixedValues {
   /// The element names [fixed] has a value for, partners and extensions
   /// apart (each is compared with its own). A typed value names a choice
   /// `valueX`; it is looked up as `value`, which [_keyFor] types.
-  static List<String> _presentNames(FhirNode fixed) => [
-    for (final listed in fixed.listChildrenNames())
-      if (_choiceBase(fixed, listed) case final name
-          when !name.startsWith('_') &&
-              name != 'extension' &&
-              name != 'resourceType' &&
-              name != 'fhir_comments' &&
-              fixed.getChildrenByName(name).isNotEmpty)
-        name,
-  ];
+  static List<String> _presentNames(FhirNode fixed) {
+    final listed = fixed.listChildrenNames();
+    return [
+      for (final l in listed)
+        if (_choiceBase(fixed, l) case final name
+            when name != 'extension' &&
+                name != 'resourceType' &&
+                name != 'fhir_comments' &&
+                (name.startsWith('_')
+                    // A part given by its partner alone.
+                    ? !listed.contains(name.substring(1)) &&
+                        fixed.getChildrenByName(name).isNotEmpty
+                    : fixed.getChildrenByName(name).isNotEmpty))
+          name.replaceFirst(RegExp('^_'), ''),
+    ];
+  }
+
+  /// The name a missing part is reported by: a typed choice by its typed
+  /// name (`boundsDuration`), as JSON gives it.
+  static String _missingName(
+    List<FhirNode> fixeds,
+    String name,
+    List<FhirNode> values,
+  ) {
+    final typed = fixeds.any(
+      (f) => f is! JsonNode && f.listChildrenNames().contains('${name}X'),
+    );
+    if (!typed || values.isEmpty) return name;
+    final type = values.first.fhirType;
+    return type.isEmpty
+        ? name
+        : '$name${type[0].toUpperCase()}${type.substring(1)}';
+  }
 
   static String _choiceBase(FhirNode fixed, String name) =>
       fixed is! JsonNode && name.length > 1 && name.endsWith('X')
@@ -519,10 +574,12 @@ class FixedValues {
     return false;
   }
 
-  /// A fixed item as JSON-like text, for a pattern item not found.
+  /// A fixed item as text, for a pattern item not found: a primitive as
+  /// its value (HL7's PATTERN_CHECK_STRING gives the string itself), else
+  /// JSON-like.
   static String _render(FhirNode node) {
-    if (node is JsonNode) return jsonEncode(node.value);
     if (node.isPrimitive) return node.primitiveValue ?? '';
+    if (node is JsonNode) return jsonEncode(node.value);
     final parts = [
       for (final name in node.listChildrenNames())
         for (final child in node.getChildrenByName(name))

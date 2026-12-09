@@ -24,15 +24,20 @@
   HumanName check shares one list among the parts, so a name equal to the
   fixed one fails; it reads postal codes from `zip`; it drops a pattern
   address line not found; it names the parent element in the message.
-- Not yet like HL7: a fixed decimal in a definition read with `jsonDecode`
-  has lost its text, so `4.50` matches a fixed `4.5` there (HL7: error).
-  A typed definition keeps the text.
-- Measured: tool/hl7_cases (19 cases, validator_cli 7.0.2 output beside
-  ours) differ only as listed above. A fresh review's mutations of each
+- A fixed decimal is compared as written, as HL7 does (`4.50` is not
+  `4.5`; `4` is not `4.0`), when the definition keeps its text: read with
+  fhir_node's `fhirJsonDecode`, or typed. Read with `jsonDecode` it is a
+  Dart double whose text is gone, so the same number matches. The tools
+  and tests now read definitions with `fhirJsonDecode`.
+- Measured: tool/hl7_cases (21 cases, validator_cli 7.0.2 output beside
+  ours) differ only as listed above. Two fresh reviews; every finding is
+  fixed with a test that failed before. A fresh review's mutations of each
   rule each fail a test. The 3,022 R4B examples (2,510 clean, 512 with
   errors) and 82 US Core 3.1.0 examples (42 claim a profile with a
   complex fixed or pattern value) give the same results as 0.13.11.
-- `tool/validate_examples.dart` validates each file's text.
+- `tool/validate_examples.dart` and `tool/time_examples.dart` validate
+  each file's text and read definitions with `fhirJsonDecode`. fhir_node
+  ^0.6.2.
 
 ## [0.13.11]
 

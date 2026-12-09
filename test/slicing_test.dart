@@ -18,7 +18,7 @@ void main() {
   for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
     cache.see(
       JsonNode.resource(
-        jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
       ),
     );
   }
@@ -219,7 +219,7 @@ void main() {
       ...extra,
     };
     final patient =
-        jsonDecode(
+        fhirJsonDecode(
               File(
                 'test/fixtures/r4b/StructureDefinition-Patient.json',
               ).readAsStringSync(),

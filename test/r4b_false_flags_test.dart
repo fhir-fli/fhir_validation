@@ -19,7 +19,7 @@ void main() {
   for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
     cache.see(
       JsonNode.resource(
-        jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
       ),
     );
   }
@@ -898,7 +898,7 @@ void main() {
     // Profiles made here from the R4B core definitions in
     // test/fixtures/r4b, each with one fixed or pattern value added.
     Map<String, dynamic> fixture(String name) =>
-        jsonDecode(
+        fhirJsonDecode(
               File(
                 'test/fixtures/r4b/StructureDefinition-$name.json',
               ).readAsStringSync(),
@@ -1165,7 +1165,7 @@ void main() {
       // PATTERN_CHECK_STRING.
       expect(fixedErrors(r), [
         startsWith(
-          'Patient.name[0]: The pattern ["Ana"] defined in the profile '
+          'Patient.name[0]: The pattern [Ana] defined in the profile '
           '$url|4.3.0 not found.',
         ),
       ]);
@@ -1306,17 +1306,19 @@ void main() {
       );
       expect(fixedErrors(r), [
         startsWith(
-          'Patient.address[0]: The pattern ["1 Main St"] defined in the '
+          'Patient.address[0]: The pattern [1 Main St] defined in the '
           'profile $url|4.3.0 not found.',
         ),
       ]);
     });
 
     test("a decimal's written text counts where both sides keep it", () async {
-      // validateFhirString walks the text as written, so `4.50` is not the
-      // `4.5` a typed definition fixes. A JSON definition read with
-      // jsonDecode holds the number 4.5, its text gone, so the number
-      // matches there.
+      // validateFhirString walks the text as written. The definitions here
+      // are read with fhirJsonDecode (fhir_node), which keeps cholesterol's
+      // fixed `4.5` as written, so `4.50` is not it, as HL7 also reports
+      // (tool/hl7_cases, o9). A typed definition keeps the text too. A
+      // fixed value held as a Dart double (JSON read with jsonDecode) has
+      // lost its text, so there the same number matches.
       Future<List<String>> high(String url) async {
         final resource = jsonEncode({
           'resourceType': 'Observation',
@@ -1343,6 +1345,10 @@ void main() {
         );
       }
 
+      String written(String url) =>
+          "Observation.referenceRange[0].high.value: Value is '4.50' but is "
+          "fixed to '4.5' in the profile "
+          '$url|4.3.0#Observation.referenceRange.high';
       final typed = profile(
         'cholesterol',
         'http://example.org/typed-cholesterol',
@@ -1351,12 +1357,135 @@ void main() {
         {'value': 4.5},
         typed: true,
       );
-      final written =
-          "Observation.referenceRange[0].high.value: Value is '4.50' but is "
-          "fixed to '4.5' in the profile "
-          '$typed|4.3.0#Observation.referenceRange.high';
-      expect(await high(typed), [written]);
-      expect(await high(cholesterol), isEmpty);
+      expect(await high(typed), [written(typed)]);
+      expect(await high(cholesterol), [written(cholesterol)]);
+      final number = profile(
+        'cholesterol',
+        'http://example.org/number-cholesterol',
+        'Observation.referenceRange.high',
+        'fixedQuantity',
+        {'value': 4.5},
+      );
+      expect(await high(number), isEmpty);
+    });
+
+    test(
+      'a complex fixed value on a choice the instance gave as text',
+      () async {
+        // HL7 validator_cli 7.0.2 compares part by part and finds each fixed
+        // part missing (tool/hl7_cases, o13).
+        final url = profile(
+          'Observation',
+          'http://example.org/fixed-value-quantity',
+          'Observation.value[x]',
+          'fixedQuantity',
+          {'value': 4.5, 'unit': 'mg'},
+        );
+        final r = await validate({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          'valueString': 'hello',
+        });
+        String missing(String part) =>
+            "Observation.valueString.$part: Missing element '$part' - "
+            'required by fixed value assigned in profile $url|4.3.0';
+        expect(
+          fixedErrors(r),
+          unorderedEquals([missing('value'), missing('unit')]),
+        );
+      },
+    );
+
+    test('a fixed part given only by its extensions', () async {
+      final url = profile(
+        'Patient',
+        'http://example.org/fixed-family-absent',
+        'Patient.name',
+        'fixedHumanName',
+        {
+          '_family': {
+            'extension': [absentBecause('unknown')],
+          },
+        },
+      );
+      final same = await validate(
+        patient(url, {
+          'name': [
+            {
+              '_family': {
+                'extension': [absentBecause('unknown')],
+              },
+            },
+          ],
+        }),
+      );
+      expect(fixedErrors(same), isEmpty);
+      final r = await validate(
+        patient(url, {
+          'name': [
+            {'text': 'x'},
+          ],
+        }),
+      );
+      const missing =
+          "Patient.name[0].family: Missing element 'family' - required by "
+          'fixed value assigned in profile '
+          'http://example.org/fixed-family-absent|4.3.0';
+      const text =
+          'Patient.name[0].text: The element text is present in the instance '
+          'but not allowed in the applicable fixed value specified in profile';
+      expect(fixedErrors(r), unorderedEquals([missing, text]));
+    });
+
+    test('a fixed list of one, in a JSON or a typed definition', () async {
+      // A typed value does not show that coding repeats; its definition
+      // does. Both give HL7's Terminology_TX_Coding_Count.
+      for (final typed in [false, true]) {
+        final url = profile(
+          'Observation',
+          'http://example.org/fixed-code-one-$typed',
+          'Observation.code',
+          'fixedCodeableConcept',
+          {
+            'coding': [
+              {'system': loinc, 'code': '35200-5'},
+            ],
+          },
+          typed: typed,
+        );
+        final r = await validate({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+        });
+        expect(
+          fixedErrors(r),
+          contains('Observation.code: Expected 1 but found 0 coding elements'),
+          reason: 'typed: $typed',
+        );
+      }
+    });
+
+    test('a JSON null is reported once, not again as a fixed value', () async {
+      final url = profile(
+        'Patient',
+        'http://example.org/fixed-gender-null',
+        'Patient.gender',
+        'fixedCode',
+        'female',
+      );
+      final r = await validate(patient(url, {'gender': null}));
+      expect(
+        errors(r),
+        isNot(contains(contains("Value is 'null' but is fixed to"))),
+      );
     });
   });
 }
