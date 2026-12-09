@@ -1211,9 +1211,16 @@ class _Walker {
         // there are none, getActualTypeChildren).
         await object(item, definitions, idOf(element));
         if (type != 'BackboneElement' && type != 'Element') {
-          final typeDefinitions = await definitionsOf(type);
-          if (typeDefinitions != null) {
-            await rootConstraints(item, typeDefinitions, type);
+          // A profile on the type holds here too: HL7 checks the value
+          // against it, then the children the profile spells out.
+          final profiles = _typeProfiles(element, type);
+          if (profiles.isNotEmpty) {
+            await _againstTypeProfiles(item, profiles, definitions.url);
+          } else {
+            final typeDefinitions = await definitionsOf(type);
+            if (typeDefinitions != null) {
+              await rootConstraints(item, typeDefinitions, type);
+            }
           }
         }
       } else if (_isResourceType(type)) {
@@ -1235,25 +1242,11 @@ class _Walker {
         // of its type, as HL7's checkChildByDefinition does.
         final profiles =
             own == null ? _typeProfiles(element, type) : const <String>[];
-        if (profiles.length > 1) {
-          if (_does(InstanceCheck.structure)) {
-            await _againstProfiles(item, profiles, definitions.url);
-          }
-          continue;
-        }
         final typeDefinitions =
-            own ??
-            (profiles.isEmpty
-                ? await definitionsOf(type)
-                : await definitionsAt(profiles.single));
-        if (typeDefinitions == null && profiles.isNotEmpty) {
-          if (_does(InstanceCheck.structure)) {
-            // Validation_VAL_Unknown_Profile.
-            _error(item, 'Unknown profile ${profiles.single}', definitions.url);
-          }
-          continue;
-        }
-        if (typeDefinitions == null) {
+            profiles.isNotEmpty ? null : own ?? await definitionsOf(type);
+        if (profiles.isNotEmpty) {
+          await _againstTypeProfiles(item, profiles, definitions.url);
+        } else if (typeDefinitions == null) {
           if (_does(InstanceCheck.structure)) {
             _error(
               property,
@@ -1262,8 +1255,7 @@ class _Walker {
             );
           }
           continue;
-        }
-        if (own != null && !_does(InstanceCheck.structure)) {
+        } else if (own != null && !_does(InstanceCheck.structure)) {
           final walker = _withChecks({
             ...checks,
             InstanceCheck.structure,
@@ -1272,10 +1264,10 @@ class _Walker {
           await walker.object(item, own, type);
           await walker.rootConstraints(item, own, type);
           continue;
+        } else {
+          await object(item, typeDefinitions, type);
+          await rootConstraints(item, typeDefinitions, type);
         }
-        final typeRoot = profiles.isEmpty ? type : _rootIdOf(typeDefinitions);
-        await object(item, typeDefinitions, typeRoot);
-        await rootConstraints(item, typeDefinitions, typeRoot);
       }
       if (_does(InstanceCheck.bindings)) {
         await _bindCoded(definitions, element, type, item);
@@ -1298,9 +1290,31 @@ class _Walker {
     return const [];
   }
 
-  String _rootIdOf(Definitions definitions) {
-    final first = rootOf(definitions);
-    return first == null ? '' : idOf(first);
+  /// [item] checked against the [profiles] its type names, in place of
+  /// its type: one, as its own definitions (Validation_VAL_Unknown_Profile
+  /// when it cannot be found); several, [_againstProfiles].
+  Future<void> _againstTypeProfiles(
+    ObjectNode item,
+    List<String> profiles,
+    String? url,
+  ) async {
+    if (profiles.length > 1) {
+      if (_does(InstanceCheck.structure)) {
+        await _againstProfiles(item, profiles, url);
+      }
+      return;
+    }
+    final profile = await definitionsAt(profiles.single);
+    final first = profile == null ? null : rootOf(profile);
+    if (profile == null || first == null) {
+      if (_does(InstanceCheck.structure)) {
+        // Validation_VAL_Unknown_Profile.
+        _error(item, 'Unknown profile ${profiles.single}', url);
+      }
+      return;
+    }
+    await object(item, profile, idOf(first));
+    await rootConstraints(item, profile, idOf(first));
   }
 
   /// A value whose type names several profiles, checked as HL7 checks it:
@@ -1335,20 +1349,31 @@ class _Walker {
       await walker.rootConstraints(item, definitions, idOf(first));
       (scratch.hasErrors ? bad : good)[profile] = scratch;
     }
+    // HL7's marker: the profile's versioned url and its name.
+    final markers = <String, String>{};
+    for (final profile in profiles) {
+      final sd = await cache.getStructureDefinition(profile);
+      final version = sd?.getChildByName('version')?.primitiveValue;
+      final name = sd?.getChildByName('name')?.primitiveValue ?? '';
+      markers[profile] =
+          ' (validating against $profile${version == null ? '' : '|$version'}'
+          ' [$name])';
+    }
     void addMarked(String profile, ValidationResults found) {
-      final name = profile.substring(profile.lastIndexOf('/') + 1);
+      List<ValidationDiagnostics> marked(List<ValidationDiagnostics> all) => [
+        for (final r in all)
+          ValidationDiagnostics(
+            r.path,
+            '${r.diagnostics}${markers[profile]}',
+            r.severity,
+            line: r.line,
+            column: r.column,
+          ),
+      ];
       results.combineResults(
         ValidationResults()
-          ..results.addAll([
-            for (final r in found.results)
-              ValidationDiagnostics(
-                r.path,
-                '${r.diagnostics} (validating against $profile [$name])',
-                r.severity,
-                line: r.line,
-                column: r.column,
-              ),
-          ]),
+          ..results.addAll(marked(found.results))
+          ..missingResults.addAll(marked(found.missingResults)),
       );
     }
 
