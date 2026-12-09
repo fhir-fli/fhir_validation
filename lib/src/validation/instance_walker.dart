@@ -179,6 +179,18 @@ class _Walker {
   /// The objects that are extensions, known or not.
   Expando<bool> _isExtension = Expando('extension');
 
+  /// Where each object stands, as HL7's NodeStack.getLogicalPaths gives it
+  /// (hapifhir/org.hl7.fhir.core 89a4df6d): its path from each type it is
+  /// inside, and its own type, without indexes (`Patient.name`,
+  /// `HumanName`). An extension's context is matched against these.
+  Expando<Set<String>> _logical = Expando('logical paths');
+
+  /// The object each object is a value in.
+  Expando<ObjectNode> _parentOf = Expando('parent');
+
+  /// The element definition each object is a value of.
+  Expando<ElementNode> _elementOf = Expando('element');
+
   bool _does(InstanceCheck check) => checks.contains(check);
 
   /// A walker over the same run making [other] checks, sharing what this
@@ -191,7 +203,10 @@ class _Walker {
         .._sliceTests = _sliceTests
         .._engines = _engines
         .._extensionOf = _extensionOf
-        .._isExtension = _isExtension;
+        .._isExtension = _isExtension
+        .._logical = _logical
+        .._parentOf = _parentOf
+        .._elementOf = _elementOf;
 
   Future<Definitions?> definitionsOf(String code) =>
       definitionsAt(typeCodeCanonical(code));
@@ -333,6 +348,15 @@ class _Walker {
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
       _error(node, 'Object must have some content', definitions.url);
     }
+    if (isResource) {
+      final type = _property(node, 'resourceType');
+      _logical[node] = {
+        ...?_logical[node],
+        if (type is String) type else definitionPath,
+      };
+    } else {
+      _logical[node] ??= {definitionPath};
+    }
     // The definitions inside this one, by id: the slices of an element come
     // after it, and are matched to values below, after the element is.
     final all = definitions.childrenOfId(definitionPath);
@@ -394,6 +418,7 @@ class _Walker {
           if (p.key!.value == name) valueProperty = p;
           if (p.key!.value == '_$name') partner = p;
         }
+        _place(node, definitions, element, name, [valueProperty, partner]);
         final slices = [
           for (final c in all)
             if (isSlice(c) && c.path == element.path) c,
@@ -423,6 +448,70 @@ class _Walker {
       }
     }
   }
+
+  /// Records where each object value of [properties] (the values of
+  /// [element] under [name] in [owner]) stands, as HL7's
+  /// NodeStack.pushInternal does: each of the owner's logical paths with
+  /// the element's name added (a choice also as `name.ofType(T)` and by its
+  /// typed name), less those isRealPath rules out, and the value's own
+  /// type: the type of a resource, the path a content reference names, or
+  /// the element's type.
+  void _place(
+    ObjectNode owner,
+    Definitions definitions,
+    ElementNode element,
+    String name,
+    List<PropertyNode?> properties,
+  ) {
+    final type = _typeOf(element, name, definitions);
+    final tail = element.path.substring(element.path.lastIndexOf('.') + 1);
+    final from = _logical[owner] ?? const <String>{};
+    final paths = <String>{
+      for (final lp in from)
+        if (_isRealPath(lp, tail)) ...[
+          '$lp.$tail',
+          if (tail.endsWith('[x]') && type != null) ...[
+            '$lp.${tail.substring(0, tail.length - 3)}.ofType($type)',
+            '$lp.$name',
+          ],
+        ],
+    };
+    final reference = element.contentReference;
+    for (final property in properties) {
+      final value = property?.value;
+      final items =
+          value is ArrayNode ? value.children : [if (value != null) value];
+      for (final item in items) {
+        if (item is! ObjectNode) continue;
+        final resourceType = _property(item, 'resourceType');
+        _logical[item] ??= {
+          ...paths,
+          if (reference != null)
+            reference.substring(reference.indexOf('#') + 1)
+          else if (resourceType is String)
+            resourceType
+          else if (type != null)
+            type,
+        };
+        _parentOf[item] ??= owner;
+        _elementOf[item] ??= element;
+      }
+    }
+  }
+
+  /// NodeStack.isRealPath: under an abstract type only its own elements.
+  static bool _isRealPath(String lp, String t) => switch (lp) {
+    'Element' => t == 'id' || t == 'extension',
+    'BackboneElement' || 'BackboneType' => t == 'modifierExtension',
+    'Resource' => const {'id', 'meta', 'implicitRules', 'language'}.contains(t),
+    'DomainResource' => const {
+      'text',
+      'contained',
+      'extension',
+      'modifierExtension',
+    }.contains(t),
+    _ => true,
+  };
 
   /// The element of [children] that a property named [name] is: the one of
   /// that name, or a choice of type `x[x]` whose type the name ends with.
@@ -743,12 +832,18 @@ class _Walker {
     }
 
     // The id and extensions of each value, checked as the primitive type's
-    // own definition gives them.
+    // own definition gives them. A FHIRPath system type (Resource.id,
+    // Element.id, Extension.url) is the FHIR primitive its
+    // structuredefinition-fhir-type extension names, as HL7's JsonParser
+    // reads it (Resource.id: `id`), else the primitive of the same name.
+    final fhirType = _fhirTypeOf(element, type);
     final typeDefinitions =
-        partners.any((p) => p is ObjectNode) ? await definitionsOf(type) : null;
+        partners.any((p) => p is ObjectNode)
+            ? await definitionsOf(fhirType)
+            : null;
     for (final p in partners) {
       if (p is ObjectNode && typeDefinitions != null) {
-        await object(p, typeDefinitions, type);
+        await object(p, typeDefinitions, fhirType);
       }
     }
   }
@@ -1138,6 +1233,7 @@ class _Walker {
         definitions.url,
       );
     }
+    await _checkContext(owner, node, definition, bare, isModifier);
     _checkExtensionValue(
       node,
       url,
@@ -1145,6 +1241,270 @@ class _Walker {
       definitions.url,
     );
     return definitions;
+  }
+
+  /// Whether extension [definition] may be used on [container], as HL7's
+  /// InstanceValidator.checkExtensionContext decides it
+  /// (hapifhir/org.hl7.fhir.core 89a4df6d), with its messages
+  /// (Messages.properties, same commit): Extension_EXTP_Context_Wrong, "The
+  /// extension {0} is not allowed to be used at this point (this element is
+  /// {2}; allowed for this version = {1})", Extension_EXTM_Context_Wrong
+  /// for a modifier, FHIR_RESOURCE_ID_CANT_BE_EXTENDED, and
+  /// EXTENSION_CONTEXT_UNABLE_TO_CHECK_PROFILE / _FIND_PROFILE for an
+  /// element context inside a profile (`url#path`). Not done: a `fhirpath`
+  /// context is not evaluated (taken as met), nor are contextInvariant and
+  /// the FHIR-version-specific-use extension.
+  Future<void> _checkContext(
+    ObjectNode container,
+    ObjectNode extension,
+    FhirNode definition,
+    String url,
+    bool isModifier,
+  ) async {
+    final element = _elementOf[container];
+    final basePath =
+        element?.node
+            .getChildByName('base')
+            ?.getChildByName('path')
+            ?.primitiveValue;
+    if (basePath == 'Resource.id' || element?.path == 'Resource.id') {
+      _error(
+        extension,
+        "Extensions are not allowed on Resource.id ('$url')",
+        null,
+      );
+      return;
+    }
+    final logical = _logical[container];
+    if (logical == null || logical.isEmpty) return;
+    // ElementDefinition.example.value, pattern and fixed take any
+    // extension (EXTENSION_CONTEXT_LIST).
+    const anywhere = {
+      'ElementDefinition.example.value',
+      'ElementDefinition.pattern',
+      'ElementDefinition.fixed',
+    };
+    if (logical.any(anywhere.contains)) return;
+    final plist = logical.toList()..sort();
+    final contexts = <String>[];
+    final isResource = _property(container, 'resourceType') is String;
+    var ok = false;
+    for (final context in _fixContexts(url, definition)) {
+      if (ok) break;
+      final (kind, expression) = context;
+      if (expression == null) continue;
+      switch (kind) {
+        case 'element':
+          contexts.add('e:$expression');
+          String? profile;
+          var en = expression;
+          if (en.contains('#')) {
+            profile = en.substring(0, en.indexOf('#'));
+            en = en.substring(en.indexOf('#') + 1);
+          }
+          if (const {'Element', 'Any', 'Base'}.contains(en)) {
+            ok = true;
+          } else if (en == 'Resource' && isResource) {
+            ok = true;
+          } else if (en == 'CanonicalResource' &&
+              plist.any(_canonicalResourceNames.contains)) {
+            ok = true;
+          } else if (profile == null && await _hasElementName(plist, en)) {
+            ok = true;
+          }
+          if (!ok &&
+              await _contextProfileHolds(extension, url, expression, profile)) {
+            for (final p in plist) {
+              if (ok) break;
+              if (p == en) {
+                ok = true;
+                break;
+              }
+              final dot = p.indexOf('.');
+              final pn = dot < 0 ? p : p.substring(0, dot);
+              final pt = dot < 0 ? '' : p.substring(dot);
+              var sd = await cache.getStructureDefinition(
+                typeCodeCanonical(pn),
+              );
+              final seen = <String>{};
+              while (sd != null) {
+                final sdType = sd.getChildByName('type')?.primitiveValue;
+                if ('$sdType$pt' == en) {
+                  ok = true;
+                  break;
+                }
+                final base =
+                    sd.getChildByName('baseDefinition')?.primitiveValue;
+                if (base == null || !seen.add(base)) break;
+                sd = await cache.getStructureDefinition(base);
+              }
+            }
+          }
+        case 'extension':
+          contexts.add('x:$expression');
+          String? ext;
+          final key = container.path.split('.').last;
+          if (key.startsWith('value')) {
+            final parent = _parentOf[container];
+            if (parent != null && (_isExtension[parent] ?? false)) {
+              final value = _property(parent, 'url');
+              ext = value is String ? value : null;
+            }
+          } else {
+            final value = _property(container, 'url');
+            ext = value is String ? value : null;
+          }
+          if (expression == ext) {
+            ok = true;
+          } else if (ext != null) {
+            plist.add(ext);
+          }
+        case 'fhirpath':
+          // Not evaluated: taken as met.
+          contexts.add('p:$expression');
+          ok = true;
+        default:
+          ok = true;
+      }
+    }
+    if (!ok) {
+      // extensionUrlVersioned: the url, then " v" and the version.
+      final version = definition.getChildByName('version')?.primitiveValue;
+      final named = version == null ? url : '$url v$version';
+      _error(
+        extension,
+        isModifier
+            ? 'The modifier extension $named is not allowed to be used at this '
+                'point (this element is [${plist.join(', ')}]; allowed = '
+                '${contexts.join(', ')})'
+            : 'The extension $named is not allowed to be used at this point '
+                '(this element is [${plist.join(', ')}]; allowed for this '
+                'version = ${contexts.join(', ')})',
+        null,
+      );
+    }
+  }
+
+  /// The contexts of extension [definition], with HL7's fixContexts
+  /// adjustments, which it applies to the list it returns: the fhir-type
+  /// extension's first context becomes ElementDefinition.type; the regex
+  /// extension is also allowed on ElementDefinition.type; the
+  /// normative-version extension's first context, and before FHIR 4.6 the
+  /// capabilitystatement-expectation and -prohibited extensions', become
+  /// Element (this is R4B).
+  static List<(String?, String?)> _fixContexts(
+    String url,
+    FhirNode definition,
+  ) {
+    final contexts = [
+      for (final c in definition.getChildrenByName('context'))
+        (
+          c.getChildByName('type')?.primitiveValue,
+          c.getChildByName('expression')?.primitiveValue,
+        ),
+    ];
+    void setFirst(String expression) {
+      if (contexts.isNotEmpty) {
+        contexts[0] = (contexts[0].$1, expression);
+      }
+    }
+
+    switch (url) {
+      case _fhirTypeUrl:
+        setFirst('ElementDefinition.type');
+      case _regexUrl:
+        contexts.add(('element', 'ElementDefinition.type'));
+      case 'http://hl7.org/fhir/StructureDefinition/structuredefinition-normative-version':
+      case 'http://hl7.org/fhir/StructureDefinition/capabilitystatement-expectation':
+      case 'http://hl7.org/fhir/StructureDefinition/capabilitystatement-prohibited':
+        setFirst('Element');
+    }
+    return contexts;
+  }
+
+  /// checkConformsToProfile: an element context inside a profile
+  /// (`url#path`) holds when the resource is that profile's type and
+  /// conforms to it; one of another type cannot be checked (a warning),
+  /// and one that cannot be found is an error.
+  Future<bool> _contextProfileHolds(
+    ObjectNode extension,
+    String url,
+    String expression,
+    String? profile,
+  ) async {
+    if (profile == null) return true;
+    final resourceType = _property(root, 'resourceType');
+    if (profile == typeCodeCanonical('$resourceType')) return true;
+    final sd = await cache.getStructureDefinition(profile);
+    if (sd == null) {
+      _error(
+        extension,
+        'The extension $url specifies a context of $expression but the '
+        'validator cannot find that profile',
+        null,
+      );
+      return false;
+    }
+    if (sd.getChildByName('type')?.primitiveValue == resourceType) {
+      return _conformsTo(root, profile);
+    }
+    results.addResult(
+      extension,
+      'The extension $url specifies a context of $expression but the '
+      'validator cannot check whether the profile is valid or not at this '
+      'time',
+      Severity.warning,
+    );
+    return true;
+  }
+
+  /// hasElementName: [elementName] is one of [paths], a choice `x[x]`
+  /// matching `x.ofType(T)`, or a recursion: a path that runs on past an
+  /// element with a content reference, repeating that element's name.
+  Future<bool> _hasElementName(List<String> paths, String elementName) async {
+    final nameParts = elementName.split('.');
+    for (final path in paths) {
+      if (path == elementName) return true;
+      final pathParts = path.split('.');
+      var pi = 0;
+      var ni = 0;
+      var mismatch = false;
+      while (pi < pathParts.length && ni < nameParts.length) {
+        final pathPart = pathParts[pi];
+        final namePart = nameParts[ni];
+        if (pathPart != namePart) {
+          if (namePart.endsWith('[x]') &&
+              pathPart == namePart.substring(0, namePart.length - 3) &&
+              pi < pathParts.length - 1 &&
+              pathParts[pi + 1].startsWith('ofType(')) {
+            pi++;
+          } else {
+            mismatch = true;
+          }
+        }
+        pi++;
+        ni++;
+      }
+      if (!mismatch && pi == pathParts.length && ni == nameParts.length) {
+        return true;
+      }
+      if (!mismatch) {
+        final definitions = await definitionsOf(nameParts.first);
+        final defn = definitions?.byId[elementName];
+        if (defn != null && defn.contentReference != null) {
+          final name = elementName.substring(elementName.lastIndexOf('.') + 1);
+          var recursing = true;
+          for (var i = nameParts.length; i < pathParts.length; i++) {
+            if (pathParts[i] != name) {
+              recursing = false;
+              break;
+            }
+          }
+          if (recursing) return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// The value of extension [node] against [valueElement], its definition's
@@ -1632,7 +1992,10 @@ class _Walker {
         _Walker(model, cache, root, scratch, checks)
           .._types.addAll(_types)
           .._sliceTests = _sliceTests
-          .._engines = _engines;
+          .._engines = _engines
+          .._logical = _logical
+          .._parentOf = _parentOf
+          .._elementOf = _elementOf;
     final isResource = node.children.any(
       (p) => p.key?.value == 'resourceType',
     );
@@ -2102,6 +2465,43 @@ bool _isPopulated(Node node) {
 
 const _regexUrl = 'http://hl7.org/fhir/StructureDefinition/regex';
 
+/// The canonical resources of R4B, as HL7's
+/// VersionUtilities.getExtendedCanonicalResourceNames lists them for 4.3
+/// (hapifhir/org.hl7.fhir.core 89a4df6d).
+const _canonicalResourceNames = {
+  'ActivityDefinition',
+  'CapabilityStatement',
+  'ChargeItemDefinition',
+  'Citation',
+  'CodeSystem',
+  'CompartmentDefinition',
+  'ConceptMap',
+  'EventDefinition',
+  'Evidence',
+  'EvidenceReport',
+  'EvidenceVariable',
+  'ExampleScenario',
+  'GraphDefinition',
+  'ImplementationGuide',
+  'Library',
+  'Measure',
+  'MessageDefinition',
+  'NamingSystem',
+  'OperationDefinition',
+  'PlanDefinition',
+  'Questionnaire',
+  'ResearchDefinition',
+  'ResearchElementDefinition',
+  'SearchParameter',
+  'SpecimenDefinition',
+  'StructureDefinition',
+  'StructureMap',
+  'SubscriptionTopic',
+  'TerminologyCapabilities',
+  'TestScript',
+  'ValueSet',
+};
+
 /// The FHIRPath system types the definitions use for the value of a
 /// primitive and for ids and urls (`http://hl7.org/fhirpath/System.String`).
 const _systemTypePrefix = 'http://hl7.org/fhirpath/System.';
@@ -2114,6 +2514,25 @@ bool _isPrimitive(String type) =>
 
 /// The FHIR primitive a type stands for: itself, or for a FHIRPath system
 /// type the FHIR primitive of the same name.
+/// The FHIR type [type] of [element] stands for: a FHIRPath system type
+/// by its structuredefinition-fhir-type extension, else [_primitiveName].
+String _fhirTypeOf(ElementNode element, String type) {
+  if (!type.startsWith(_systemTypePrefix)) return type;
+  for (final t in element.types) {
+    if (t.code != type) continue;
+    for (final extension in t.node.getChildrenByName('extension')) {
+      if (extension.getChildByName('url')?.primitiveValue == _fhirTypeUrl) {
+        final value = extension.getChildByName('value')?.primitiveValue;
+        if (value != null) return value;
+      }
+    }
+  }
+  return _primitiveName(type);
+}
+
+const _fhirTypeUrl =
+    'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type';
+
 String _primitiveName(String type) {
   if (!type.startsWith(_systemTypePrefix)) return type;
   final name = type.substring(_systemTypePrefix.length);

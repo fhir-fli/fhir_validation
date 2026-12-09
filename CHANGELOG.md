@@ -1,5 +1,32 @@
 # fhir_validation
 
+## [0.13.10]
+
+- An extension is checked against its context: where its definition says
+  it may be used, after HL7's InstanceValidator.checkExtensionContext
+  (hapifhir/org.hl7.fhir.core 89a4df6d). Element contexts are matched to
+  the paths the extension's parent stands at, as NodeStack gives them (its
+  path from each type it is inside, and its own type, with base types and
+  choice names), and extension contexts to the parent extension's url,
+  with HL7's adjustments for the fhir-type, regex, normative-version and
+  capabilitystatement-expectation/-prohibited extensions. The error is
+  HL7's Extension_EXTP_Context_Wrong ("The extension {0} is not allowed to
+  be used at this point (this element is {2}; allowed for this version =
+  {1})"), or the _EXTM_ form for a modifier; extensions on Resource.id are
+  FHIR_RESOURCE_ID_CANT_BE_EXTENDED. Not yet checked: fhirpath contexts
+  (taken as met) and contextInvariant.
+- The `_name` part of a FHIRPath system-typed element (Resource.id,
+  Element.id, Extension.url) is walked as the FHIR type its
+  structuredefinition-fhir-type extension names; its extensions were not
+  checked at all.
+- Over the 3,022 R4B core examples with hl7.fhir.uv.extensions.r4#5.4.1
+  loaded (as HL7's validator loads it), against 0.13.9: 8 examples gain
+  context errors, 17 in all, and HL7's validator 7.0.2 gives the same
+  ones (checked on codesystem-dicom-dcim, plandefinition-example and
+  plandefinition-opioidcds-04): valueset-concept-comments on
+  CodeSystem.concept, cqf-strengthOfRecommendation and
+  cqf-qualityOfEvidence on RelatedArtifact.document. Nothing else changed.
+
 ## [0.13.9]
 
 - A bound value set's filters, imports and excludes are applied, after
