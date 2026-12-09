@@ -1,5 +1,20 @@
 # fhir_validation
 
+## [0.13.11]
+
+- ElementDefinition.maxLength is checked, as HL7's
+  InstanceValidator.checkPrimitive checks it (hapifhir/org.hl7.fhir.core
+  89a4df6d): on string, uri, oid, uuid, url, canonical, dateTime, date and
+  code values, 0 meaning no limit, with its message
+  Type_Specific_Checks_DT_Primitive_Length ("value is longer than permitted
+  maximum length of {0}"). A string over 1 MB is
+  Type_Specific_Checks_DT_String_Length instead. Neither was checked
+  before. The R4B core and extensions packages set maxLength on no element
+  an instance holds, so their 3,022 examples give the same results (2,510
+  clean, 512 with errors, with hl7.fhir.uv.extensions.r4#5.4.1 loaded);
+  it applies to profiles that set it.
+- `tool/time_examples.dart` times validation per example.
+
 ## [0.13.10]
 
 - An extension is checked against its context: where its definition says
