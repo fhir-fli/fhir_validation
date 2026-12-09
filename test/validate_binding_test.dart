@@ -312,5 +312,192 @@ void main() {
         throwsException,
       );
     });
+
+    // Filters, imports and excludes of a bound value set, after HL7's
+    // ValueSetValidator.inComponent (hapifhir/org.hl7.fhir.core 89a4df6d).
+    // Spec text: StructureDefinition-ValueSet.json in hl7.fhir.r4b.core#4.3.0,
+    // ValueSet.compose.include comment, read 2026-12-08: "If one or more
+    // filters are listed, all of the filters must apply. If one or more value
+    // sets are listed, the codes must be in all the value sets". Before 0.13.9
+    // a filtered include took every code of its system, imports were joined,
+    // and excludes were ignored, so a required binding accepted codes outside
+    // the value set.
+    group('a bound value set with filters', () {
+      const system = 'http://example.org/animals';
+      Map<String, dynamic> filter(String property, String op, String value) => {
+        'property': property,
+        'op': op,
+        'value': value,
+      };
+      Map<String, dynamic> include(List<Map<String, dynamic>> filters) => {
+        'system': system,
+        'filter': filters,
+      };
+      final cache =
+          CanonicalResourceCache()..see(
+            resource({
+              'resourceType': 'CodeSystem',
+              'url': system,
+              'content': 'complete',
+              'concept': [
+                {
+                  'code': 'animal',
+                  'concept': [
+                    {
+                      'code': 'mammal',
+                      'concept': [
+                        {'code': 'dog'},
+                      ],
+                    },
+                    {'code': 'bird'},
+                  ],
+                },
+              ],
+            }),
+          );
+      void valueSet(String name, Map<String, dynamic> compose) => cache.see(
+        resource({
+          'resourceType': 'ValueSet',
+          'url': 'http://example.org/vs/$name',
+          'status': 'active',
+          'compose': compose,
+        }),
+      );
+      valueSet('mammals', {
+        'include': [
+          include([filter('concept', 'is-a', 'mammal')]),
+        ],
+      });
+      valueSet('dog-or-bird', {
+        'include': [
+          include([filter('concept', 'in', 'dog,bird')]),
+        ],
+      });
+      valueSet('both', {
+        'include': [
+          {
+            'valueSet': [
+              'http://example.org/vs/mammals',
+              'http://example.org/vs/dog-or-bird',
+            ],
+          },
+        ],
+      });
+      valueSet('not-below-mammal', {
+        'include': [
+          include([filter('concept', 'is-a', 'animal')]),
+        ],
+        'exclude': [
+          include([filter('concept', 'descendent-of', 'mammal')]),
+        ],
+      });
+      valueSet('missing-import', {
+        'include': [
+          {
+            'valueSet': ['http://example.org/vs/nowhere'],
+          },
+        ],
+      });
+      valueSet('unknown-op', {
+        'include': [
+          include([filter('concept', 'no-such-op', 'mammal')]),
+        ],
+      });
+
+      Future<List<String>> accepted(String name) async {
+        final members = <String>[];
+        for (final code in ['animal', 'mammal', 'dog', 'bird']) {
+          final node = ObjectNode(path: 'Observation')
+            ..children.add(
+              PropertyNode(path: 'Observation.status')
+                ..key = ValueNode('status', 'status')
+                ..value = LiteralNode(code, code, path: 'Observation.status'),
+            );
+          final results = await validateBindings(
+            node: node,
+            elements: {
+              'Observation.status': typed(
+                'Observation.status',
+                'code',
+                binding: {
+                  'strength': 'required',
+                  'valueSet': 'http://example.org/vs/$name',
+                },
+              ),
+            },
+            results: ValidationResults(),
+            resourceCache: cache,
+          );
+          if (results.results.every((r) => r.severity != Severity.error)) {
+            members.add(code);
+          }
+        }
+        return members;
+      }
+
+      test('is-a takes the code and its descendants', () async {
+        expect(await accepted('mammals'), ['mammal', 'dog']);
+      });
+
+      test('an import of two value sets takes the codes in both', () async {
+        expect(await accepted('both'), ['dog']);
+      });
+
+      test('an exclude takes its codes away', () async {
+        expect(await accepted('not-below-mammal'), [
+          'animal',
+          'mammal',
+          'bird',
+        ]);
+      });
+
+      test('a filter that cannot be evaluated is not an error', () async {
+        // HL7 reports such a code as not checkable, never as not in the set.
+        expect(await accepted('unknown-op'), [
+          'animal',
+          'mammal',
+          'dog',
+          'bird',
+        ]);
+      });
+
+      test('an imported value set that cannot be found is named', () async {
+        // HL7 ValueSetValidator.getVs: UNABLE_TO_RESOLVE_VALUE_SET_, "A
+        // definition for the value Set '{0}' could not be found". Before, the
+        // missing import added nothing, so every code was "not valid".
+        expect(await accepted('missing-import'), [
+          'animal',
+          'mammal',
+          'dog',
+          'bird',
+        ]);
+        final node = ObjectNode(path: 'Observation')
+          ..children.add(
+            PropertyNode(path: 'Observation.status')
+              ..key = ValueNode('status', 'status')
+              ..value = LiteralNode('dog', 'dog', path: 'Observation.status'),
+          );
+        final results = await validateBindings(
+          node: node,
+          elements: {
+            'Observation.status': typed(
+              'Observation.status',
+              'code',
+              binding: {
+                'strength': 'required',
+                'valueSet': 'http://example.org/vs/missing-import',
+              },
+            ),
+          },
+          results: ValidationResults(),
+          resourceCache: cache,
+        );
+        expect(
+          results.results.single.diagnostics,
+          "A definition for the value Set 'http://example.org/vs/nowhere' "
+          'could not be found, so the code cannot be validated',
+        );
+      });
+    });
   });
 }

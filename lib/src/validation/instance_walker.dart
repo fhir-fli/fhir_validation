@@ -1,7 +1,7 @@
 import 'package:collection/collection.dart';
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
-    show FHIRPathEngine, typeCodeCanonical;
+    show ConceptIndex, FHIRPathEngine, codeInFilter, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
 
 /// The checks one walk of an instance makes.
@@ -1345,6 +1345,20 @@ class _Walker {
         // warning unless unknownCodeSystemsCauseErrors, default false;
         // UNKNOWN_CODESYSTEM, "A definition for CodeSystem '{0}' could not
         // be found, so the code cannot be validated".
+        if (system == null && contents.unknownSystems.isEmpty ||
+            system != null && !contents.unknownSystems.contains(system)) {
+          // An imported value set is missing (HL7 getVs:
+          // UNABLE_TO_RESOLVE_VALUE_SET_, "A definition for the value Set
+          // '{0}' could not be found").
+          results.addResult(
+            node,
+            'A definition for the value Set '
+            "'${contents.missingValueSets.first}' could not be found, so the "
+            'code cannot be validated',
+            Severity.warning,
+          );
+          return;
+        }
         final unknown = system ?? contents.unknownSystems.first;
         results.addResult(
           node,
@@ -1822,7 +1836,11 @@ enum BindingOutcome {
 
 /// The codes of a value set, by code system, as far as the cache can tell.
 class ValueSetContents {
-  ValueSetContents._(this.codes, this.unknownSystems);
+  ValueSetContents._(
+    this.codes,
+    this.unknownSystems, {
+    this.missingValueSets = const {},
+  });
 
   /// The codes of each code system the value set includes, enumerated.
   final Map<String?, Set<String>> codes;
@@ -1831,6 +1849,78 @@ class ValueSetContents {
   /// cache does not hold in full, so whose codes cannot be listed.
   final Set<String> unknownSystems;
 
+  /// Imported value sets the cache does not hold. While any is missing,
+  /// nothing can be ruled out: a code from any system may be in it.
+  final Set<String> missingValueSets;
+
+  bool get unknownAll => missingValueSets.isNotEmpty;
+
+  bool _unknown(String? system) =>
+      unknownAll || (system != null && unknownSystems.contains(system));
+
+  Set<String?> get _systems => {...codes.keys, ...unknownSystems};
+
+  /// Codes in either.
+  ValueSetContents _union(ValueSetContents other) {
+    final joined = <String?, Set<String>>{
+      for (final MapEntry(:key, :value) in codes.entries) key: {...value},
+    };
+    for (final MapEntry(:key, :value) in other.codes.entries) {
+      (joined[key] ??= {}).addAll(value);
+    }
+    return ValueSetContents._(
+      joined,
+      {...unknownSystems, ...other.unknownSystems},
+      missingValueSets: {...missingValueSets, ...other.missingValueSets},
+    );
+  }
+
+  /// Codes in both. Where either side cannot list a system that the other
+  /// may hold, the system cannot be listed.
+  ValueSetContents _intersect(ValueSetContents other) {
+    final codes = <String?, Set<String>>{};
+    final unknown = <String>{};
+    for (final system in {..._systems, ...other._systems}) {
+      final mine = this.codes[system];
+      final theirs = other.codes[system];
+      final mayMine = mine != null || _unknown(system);
+      final mayTheirs = theirs != null || other._unknown(system);
+      if (!mayMine || !mayTheirs) continue;
+      if (_unknown(system) || other._unknown(system)) {
+        if (system != null) unknown.add(system);
+      } else {
+        codes[system] = mine!.intersection(theirs!);
+      }
+    }
+    return ValueSetContents._(
+      codes,
+      unknown,
+      missingValueSets:
+          unknownAll && other.unknownAll
+              ? {...missingValueSets, ...other.missingValueSets}
+              : const {},
+    );
+  }
+
+  /// These codes less [other]'s. A system [other] cannot list cannot be
+  /// listed here either, since any of its codes may be excluded.
+  ValueSetContents _minus(ValueSetContents other) {
+    final codes = <String?, Set<String>>{};
+    final unknown = {...unknownSystems};
+    for (final MapEntry(key: system, value: mine) in this.codes.entries) {
+      if (other._unknown(system)) {
+        if (system != null) unknown.add(system);
+        continue;
+      }
+      codes[system] = mine.difference(other.codes[system] ?? const {});
+    }
+    return ValueSetContents._(
+      codes,
+      unknown,
+      missingValueSets: other.unknownAll ? const {} : missingValueSets,
+    );
+  }
+
   /// How [code] (from [system], when known) stands against the value set.
   BindingOutcome check(String? system, String code) {
     if (system != null) {
@@ -1838,7 +1928,7 @@ class ValueSetContents {
         return BindingOutcome.inValueSet;
       }
       // Codes from an expansion carry their system; the compose's do too.
-      if (unknownSystems.contains(system)) {
+      if (_unknown(system)) {
         return BindingOutcome.systemUnknown;
       }
       return BindingOutcome.notInValueSet;
@@ -1846,19 +1936,24 @@ class ValueSetContents {
     if (codes.values.any((s) => s.contains(code))) {
       return BindingOutcome.inValueSet;
     }
-    if (unknownSystems.isNotEmpty) return BindingOutcome.systemUnknown;
+    if (unknownAll || unknownSystems.isNotEmpty) {
+      return BindingOutcome.systemUnknown;
+    }
     return BindingOutcome.notInValueSet;
   }
 }
 
 /// The contents of the value set at [url] (null when it is not in
-/// [cache]). ValueSet.compose.include (StructureDefinition-ValueSet.json,
-/// hl7.fhir.r4b.core#4.3.0): an include with concepts is those codes of its
-/// system; with only a system, all of that system's codes; with a filter,
-/// the codes of the system the filter selects (not evaluated here: all the
-/// system's codes are taken); with value sets, their codes. A system the
-/// cache does not hold, or holds with CodeSystem.content other than
-/// `complete`, cannot be listed.
+/// [cache]), after HL7's ValueSetValidator.inComponent and codeInFilter
+/// (hapifhir/org.hl7.fhir.core 89a4df6d). ValueSet.compose.include
+/// (StructureDefinition-ValueSet.json, hl7.fhir.r4b.core#4.3.0): "If one
+/// or more filters are listed, all of the filters must apply. If one or
+/// more value sets are listed, the codes must be in all the value sets".
+/// An include is its listed concepts, or every code of its system meeting
+/// all its filters, intersected with each value set it imports; the
+/// includes are joined and the excludes taken away. A system the cache
+/// does not hold, holds with CodeSystem.content other than `complete`, or
+/// whose filter cannot be evaluated, cannot be listed.
 Future<ValueSetContents?> valueSetContents(
   String url,
   ResourceCache cache, [
@@ -1868,59 +1963,105 @@ Future<ValueSetContents?> valueSetContents(
   if (!visited.add(url)) return ValueSetContents._({}, {});
   final resource = await cache.getCanonicalResource(url);
   if (resource == null) return null;
-  final codes = <String?, Set<String>>{};
-  final unknown = <String>{};
-  void addAll(ValueSetContents other) {
-    for (final MapEntry(:key, :value) in other.codes.entries) {
-      (codes[key] ??= {}).addAll(value);
-    }
-    unknown.addAll(other.unknownSystems);
-  }
 
   if (resource.fhirType == 'CodeSystem') {
     final system = resource.getChildByName('url')?.primitiveValue ?? url;
-    codes[system] = _codeSystemCodes(resource);
-    return ValueSetContents._(codes, unknown);
+    return ValueSetContents._({system: _codeSystemCodes(resource)}, {});
   }
 
+  final compose = resource.getChildByName('compose');
+  var result = ValueSetContents._({}, {});
   for (final include
-      in resource.getChildByName('compose')?.getChildrenByName('include') ??
-          const <FhirNode>[]) {
-    for (final vs in include.getChildrenByName('valueSet')) {
-      final vsUrl = vs.primitiveValue;
-      if (vsUrl == null) continue;
-      final included = await valueSetContents(vsUrl, cache, visited);
-      if (included != null) addAll(included);
-    }
-    final system = include.getChildByName('system')?.primitiveValue;
-    final concepts = include.getChildrenByName('concept');
-    if (concepts.isNotEmpty) {
-      final set = codes[system] ??= {};
-      for (final concept in concepts) {
-        if (concept.getChildByName('code')?.primitiveValue
-            case final String c) {
-          set.add(c);
-        }
-      }
-    } else if (system != null) {
-      final codeSystem = await cache.getCanonicalResource(system);
-      final content = codeSystem?.getChildByName('content')?.primitiveValue;
-      if (codeSystem == null ||
-          codeSystem.fhirType != 'CodeSystem' ||
-          (content != null && content != 'complete')) {
-        unknown.add(system);
-      } else {
-        (codes[system] ??= {}).addAll(_codeSystemCodes(codeSystem));
-      }
-    }
+      in compose?.getChildrenByName('include') ?? const <FhirNode>[]) {
+    result = result._union(await _component(include, cache, visited));
   }
+  for (final exclude
+      in compose?.getChildrenByName('exclude') ?? const <FhirNode>[]) {
+    result = result._minus(await _component(exclude, cache, visited));
+  }
+  // An expansion's codes are added, as before.
+  final expanded = <String?, Set<String>>{};
   for (final contains
       in resource.getChildByName('expansion')?.getChildrenByName('contains') ??
           const <FhirNode>[]) {
-    _expansionCodes(contains, codes);
+    _expansionCodes(contains, expanded);
   }
-  return ValueSetContents._(codes, unknown);
+  return result._union(ValueSetContents._(expanded, {}));
 }
+
+/// The codes one include or exclude names (inComponent).
+Future<ValueSetContents> _component(
+  FhirNode component,
+  ResourceCache cache,
+  Set<String> visited,
+) async {
+  ValueSetContents? result;
+  for (final vs in component.getChildrenByName('valueSet')) {
+    final vsUrl = vs.primitiveValue;
+    if (vsUrl == null) continue;
+    // A value set the cache does not hold cannot be listed: nothing is
+    // known to be in it, and no system can be ruled out.
+    final imported =
+        await valueSetContents(vsUrl, cache, {...visited}) ??
+        ValueSetContents._({}, {}, missingValueSets: {vsUrl});
+    result = result == null ? imported : result._intersect(imported);
+  }
+  final system = component.getChildByName('system')?.primitiveValue;
+  if (system == null) {
+    // Concepts with no system are kept by code alone, as before.
+    final concepts = component.getChildrenByName('concept');
+    if (concepts.isEmpty) return result ?? ValueSetContents._({}, {});
+    final own = ValueSetContents._({null: _conceptCodes(concepts)}, {});
+    return result == null ? own : result._intersect(own);
+  }
+  final own = await _systemPart(component, system, cache);
+  return result == null ? own : result._intersect(own);
+}
+
+/// The codes of [system] an include names: its concepts, else every code
+/// of the system meeting all its filters.
+Future<ValueSetContents> _systemPart(
+  FhirNode component,
+  String system,
+  ResourceCache cache,
+) async {
+  final concepts = component.getChildrenByName('concept');
+  final filters = component.getChildrenByName('filter');
+  if (concepts.isNotEmpty && filters.isEmpty) {
+    return ValueSetContents._({system: _conceptCodes(concepts)}, {});
+  }
+  final codeSystem = await cache.getCanonicalResource(system);
+  final content = codeSystem?.getChildByName('content')?.primitiveValue;
+  if (codeSystem == null ||
+      codeSystem.fhirType != 'CodeSystem' ||
+      (content != null && content != 'complete')) {
+    return ValueSetContents._({}, {system});
+  }
+  final index = ConceptIndex(codeSystem);
+  final codes = <String>{};
+  for (final code in index.codes) {
+    var all = true;
+    for (final filter in filters) {
+      final holds = codeInFilter(index, filter, code);
+      if (holds == null) return ValueSetContents._({}, {system});
+      if (!holds) {
+        all = false;
+        break;
+      }
+    }
+    if (all) codes.add(code);
+  }
+  if (concepts.isNotEmpty) {
+    // vsd-3 forbids concepts and filters together; take both as written.
+    codes.retainAll(_conceptCodes(concepts));
+  }
+  return ValueSetContents._({system: codes}, {});
+}
+
+Set<String> _conceptCodes(List<FhirNode> concepts) => {
+  for (final concept in concepts)
+    if (concept.getChildByName('code')?.primitiveValue case final String c) c,
+};
 
 void _expansionCodes(FhirNode contains, Map<String?, Set<String>> codes) {
   final code = contains.getChildByName('code')?.primitiveValue;

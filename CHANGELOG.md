@@ -1,5 +1,30 @@
 # fhir_validation
 
+## [0.13.9]
+
+- A bound value set's filters, imports and excludes are applied, after
+  HL7's ValueSetValidator.inComponent (hapifhir/org.hl7.fhir.core
+  89a4df6d). Before, a filtered include took every code of its system,
+  imported value sets were joined instead of intersected, and excludes
+  were ignored, so a binding accepted codes outside its value set. A
+  filter that cannot be evaluated, or a code system that cannot be
+  listed, still gives "cannot be validated", never "not valid".
+- An imported value set that cannot be found is named in the warning
+  (HL7 UNABLE_TO_RESOLVE_VALUE_SET_: "A definition for the value Set
+  '{0}' could not be found"); before, its codes were "not valid".
+- Over the 3,022 R4B core examples with hl7.terminology.r4b#6.0.2 also
+  loaded, warnings included, against 0.13.8: no error changed; 5 false
+  warnings went (security labels N and V reported as not in
+  security-labels, whose import v3-ConfidentialityClassification that
+  package lacks; now that is said instead, 5 warnings); 1 warning came:
+  consent-example-Emergency's category EMRGONLY, which is under
+  _ActConsentDirective, not _ActConsentType, in that package's v3-ActCode,
+  so not in consent-category. Errors alone, without the terminology
+  package, were unchanged (2,526 clean, 496 with errors).
+- `tool/validate_examples.dart` lists warnings too when
+  VALIDATE_WARNINGS=1.
+- Requires fhir_path ^0.15.9 (parent property found by its uri).
+
 ## [0.13.8]
 
 - One FHIRPath engine per validation, not one per constraint, as HL7's
