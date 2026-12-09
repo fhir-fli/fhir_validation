@@ -257,7 +257,9 @@ void _fixSimpleQuantity(Json ed) {
       'source': _simpleQuantity,
     });
   }
-  addProfileExtension(t, 0, _extTypeProfileConstraints, {'valueCode': 'full'});
+  addProfileExtension(t, 0, _extTypeProfileConstraints, <String, dynamic>{
+    'valueCode': 'full',
+  });
 }
 
 void _fixLoadedElement(Json ed) {
@@ -294,7 +296,7 @@ void _fixResourceIdType(Json ed) {
     final t = types[0] as Json;
     if (extensionValue(extensionByUrl(t, _extFhirType)) != 'id') {
       removeExtensions(t, (x) => x['url'] == _extFhirType);
-      addExtension(t, _extFhirType, {'valueUrl': 'id'});
+      addExtension(t, _extFhirType, <String, dynamic>{'valueUrl': 'id'});
     }
   }
 }

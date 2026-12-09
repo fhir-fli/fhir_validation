@@ -60,7 +60,7 @@ class SnapshotGenerationPreProcessor {
     if (src['derivation'] != null) 'derivation': src['derivation'],
     if (src['baseDefinition'] != null) 'baseDefinition': src['baseDefinition'],
     if (src['extension'] != null) 'extension': src['extension'],
-    'differential': {'element': diff},
+    'differential': <String, dynamic>{'element': diff},
   };
 
   // StructureDefinition.getDifferential().getElement(): made if absent,

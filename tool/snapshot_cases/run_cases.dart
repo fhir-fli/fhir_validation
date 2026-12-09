@@ -34,18 +34,12 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart';
 import 'package:fhir_r5_validation/fhir_r5_validation.dart' show r5Validation;
 import 'package:fhir_validation/src/snapshot/ed.dart';
-import 'package:fhir_validation/src/snapshot/package_hacker.dart';
 import 'package:fhir_validation/src/snapshot/profile_utilities.dart';
 import 'package:fhir_validation/src/snapshot/sort_differential.dart';
 
-final String _home = Platform.environment['HOME']!;
-final _packages = '$_home/.fhir/packages';
+import 'package_context.dart';
 
-/// A package to load: its folder, the resource types taken from it, and
-/// the web root its pages sit under (null: no web path).
-typedef _Pkg = ({String id, Set<String>? types, String? webRoot, bool core});
-
-final List<_Pkg> _contextPackages = [
+final List<Pkg> _contextPackages = [
   (
     id: 'hl7.fhir.r5.core#5.0.0',
     // SimpleWorkerContext.defaultTypesToLoad: every canonical type used
@@ -54,7 +48,7 @@ final List<_Pkg> _contextPackages = [
     core: true,
   ),
   (
-    id: 'hl7.terminology.r5#${_latest('hl7.terminology.r5')}',
+    id: 'hl7.terminology.r5#${latestVersion('hl7.terminology.r5')}',
     types: {'CodeSystem', 'ValueSet', 'NamingSystem'},
     webRoot: 'http://terminology.hl7.org',
     core: false,
@@ -66,7 +60,7 @@ final List<_Pkg> _contextPackages = [
     core: false,
   ),
   (
-    id: 'hl7.fhir.uv.sdc#${_latest('hl7.fhir.uv.sdc')}',
+    id: 'hl7.fhir.uv.sdc#${latestVersion('hl7.fhir.uv.sdc')}',
     types: null,
     webRoot: null,
     core: false,
@@ -78,279 +72,6 @@ final List<_Pkg> _contextPackages = [
     core: false,
   ),
 ];
-
-/// The highest released version of [name] in the package cache (HL7's
-/// pcm.loadPackage with no version takes the current one).
-String _latest(String name) {
-  final versions = [
-    for (final d in Directory(_packages).listSync())
-      if (d.path.split('/').last.startsWith('$name#')) d.path.split('#').last,
-  ]..removeWhere((v) => v.contains('-'));
-  versions.sort(_compareVersions);
-  return versions.last;
-}
-
-int _compareVersions(String a, String b) {
-  final pa = a.split(RegExp('[.-]'));
-  final pb = b.split(RegExp('[.-]'));
-  for (var i = 0; i < pa.length && i < pb.length; i++) {
-    final na = int.tryParse(pa[i]);
-    final nb = int.tryParse(pb[i]);
-    final c =
-        na != null && nb != null ? na.compareTo(nb) : pa[i].compareTo(pb[i]);
-    if (c != 0) return c;
-  }
-  return pa.length.compareTo(pb.length);
-}
-
-const _canonicalTypes = {
-  'StructureDefinition',
-  'ValueSet',
-  'CodeSystem',
-  'NamingSystem',
-  'ConceptMap',
-  'SearchParameter',
-  'OperationDefinition',
-  'CapabilityStatement',
-  'CompartmentDefinition',
-  'ImplementationGuide',
-  'StructureMap',
-  'GraphDefinition',
-  'ActorDefinition',
-  'Requirements',
-};
-
-class _Context extends SnapshotContext {
-  final Map<String, List<Json>> _byUrl = {};
-  // TypeManager: every non-constraint StructureDefinition by type name
-  // (and by the tail of an absolute type), and those in the FHIR
-  // namespace, which settle a name more than one definition has
-  final Map<String, Set<Json>> _typeDefinitions = {};
-  final Map<String, Set<Json>> _fhirTypeDefinitions = {};
-  final Expando<String> _webPath = Expando();
-
-  /// Each loaded package's `other` folder, by file name (HL7's binaries:
-  /// a later package's file replaces an earlier one's).
-  final Map<String, String> binaries = {};
-
-  // ProfileUtilities makes its own engine over the context when it is
-  // given none (new FHIRPathEngine(context, this)), as HL7's test does
-  @override
-  late final Future<FHIRPathEngine> fhirPathEngine = FHIRPathEngine.create(
-    FhirWorkerContext(binding: r5Validation.pathBinding),
-  );
-
-  @override
-  Iterable<Json> allStructureDefinitions() => [
-    for (final list in _byUrl.values)
-      for (final r in list)
-        if (r['resourceType'] == 'StructureDefinition') r,
-  ];
-
-  @override
-  String? binaryForKey(String key) {
-    final path = binaries[key];
-    return path == null ? null : File(path).readAsStringSync();
-  }
-
-  @override
-  String get version => '5.0.0';
-
-  // VersionUtilities.getSpecUrl("5.0"); BaseWorkerContext adds the '/'
-  @override
-  String get specUrl => 'http://hl7.org/fhir/R5';
-
-  @override
-  late final List<String> resourceNames = [
-    for (final set in _fhirTypeDefinitions.values)
-      for (final sd in set)
-        if (sd['kind'] == 'resource' && sd['derivation'] == 'specialization')
-          sd['type'] as String,
-  ];
-
-  void cache(Json r, {String? webPath}) {
-    final url = r['url'];
-    if (url is! String) return;
-    if (webPath != null) _webPath[r] = webPath;
-    final list = _byUrl.putIfAbsent(url, () => []);
-    final v = r['version'];
-    for (final old in list.where((x) => x['version'] == v)) {
-      _unsee(old);
-    }
-    list
-      ..removeWhere((x) => x['version'] == v)
-      ..add(r);
-    if (r['resourceType'] == 'StructureDefinition') _see(r);
-  }
-
-  /// TypeManager.see.
-  void _see(Json sd) {
-    if (sd['derivation'] == 'constraint') return;
-    final type = sd['type'];
-    if (type is! String) return;
-    _typeDefinitions.putIfAbsent(type, Set.identity).add(sd);
-    if ((sd['url'] as String).startsWith(
-      'http://hl7.org/fhir/StructureDefinition/',
-    )) {
-      _fhirTypeDefinitions.putIfAbsent(type, Set.identity).add(sd);
-    }
-    if (ProfileUtilities.isAbsoluteUrl(type)) {
-      final tail = type.substring(type.lastIndexOf('/') + 1);
-      _typeDefinitions.putIfAbsent(tail, Set.identity).add(sd);
-    }
-  }
-
-  /// A replaced definition leaves the type maps, as a reload would.
-  void _unsee(Json sd) {
-    for (final set in _typeDefinitions.values) {
-      set.remove(sd);
-    }
-    for (final set in _fhirTypeDefinitions.values) {
-      set.remove(sd);
-    }
-  }
-
-  /// TypeManager.fetchTypeDefinition (the master-package tie-break does
-  /// not arise: this context loads no master package).
-  Json? _fetchTypeDefinition(String typeName) {
-    final types = _typeDefinitions[typeName];
-    if (types == null || types.isEmpty) return null;
-    if (types.length == 1) return types.first;
-    final fhir = _fhirTypeDefinitions[typeName];
-    if (fhir == null || fhir.isEmpty) return null;
-    if (fhir.length == 1) return fhir.first;
-    throw StateError('Ambiguous type $typeName ($fhir)');
-  }
-
-  bool has(String url, String? version) =>
-      _byUrl[url]?.any((x) => version == null || x['version'] == version) ??
-      false;
-
-  @override
-  Future<Json?> fetchResource(String url) async => fetch(url);
-
-  /// The resource at [url]: with `|version` that version, otherwise the
-  /// highest version (CanonicalResourceManager), the last loaded on a tie.
-  Json? fetch(String url) {
-    var u = url;
-    String? v;
-    if (u.contains('|')) {
-      v = u.substring(u.indexOf('|') + 1);
-      u = u.substring(0, u.indexOf('|'));
-    }
-    final list = _byUrl[u];
-    if (list == null || list.isEmpty) return null;
-    if (v != null) {
-      for (final r in list.reversed) {
-        if (r['version'] == v) return r;
-      }
-      return null;
-    }
-    var best = list.last;
-    for (final r in list.reversed) {
-      final rv = r['version'] as String?;
-      final bv = best['version'] as String?;
-      if (rv != null && (bv == null || _compareVersions(rv, bv) > 0)) {
-        best = r;
-      }
-    }
-    return best;
-  }
-
-  @override
-  Json? fetchTypeDefinitionRaw(String typeName) {
-    if (ProfileUtilities.isAbsoluteUrl(typeName)) {
-      final res = fetch(typeName);
-      if (res != null && res['resourceType'] == 'StructureDefinition') {
-        return res;
-      }
-    }
-    return _fetchTypeDefinition(typeName);
-  }
-
-  @override
-  String? webPath(Json sd) => _webPath[sd];
-
-  // render_webroot is set only by the publisher's loaders (BaseLoaderR5),
-  // which HL7's runner does not use
-  @override
-  String? webRoot(Json sd) => null;
-}
-
-String _pathUrl(String root, String page) =>
-    root.endsWith('/') ? '$root$page' : '$root/$page';
-
-/// TestPackageLoader.getResourcePath.
-String? _resourcePath(_Pkg p, Json r) {
-  final root = p.webRoot;
-  if (root == null) return null;
-  final type = r['resourceType'] as String;
-  final id = r['id'];
-  final String page;
-  if (!p.core) {
-    page = '$type-$id.html';
-  } else if (type == 'StructureDefinition' &&
-      r['derivation'] == 'specialization') {
-    page = '${(id as String).toLowerCase()}.html';
-  } else {
-    page = '${type.toLowerCase()}-$id.html';
-  }
-  return _pathUrl(root, page);
-}
-
-/// The package each loaded resource came from.
-final Expando<String> _packageOf = Expando();
-
-/// Once every package is in: each resource as HL7's R5 parser reads it
-/// ([_asR5]; for the R4 SDC package HL7 converts R4 to R5 on load, which
-/// this does not port beyond leaving out what R5 does not define), then
-/// the fixes HL7 applies to everything loaded from a package
-/// (PackageHackerR5).
-void _finishLoading(_Context ctx) {
-  for (final list in ctx._byUrl.values) {
-    for (final r in list) {
-      final shaped = _asR5(ctx, r);
-      r
-        ..clear()
-        ..addAll(shaped);
-      fixPackageResource(r, _packageOf[r] ?? '');
-    }
-  }
-}
-
-void _loadPackage(_Context ctx, _Pkg p, IOSink log) {
-  final dir = Directory('$_packages/${p.id}/package');
-  if (!dir.existsSync()) {
-    throw StateError('package ${p.id} is not in $_packages');
-  }
-  var n = 0;
-  for (final f in dir.listSync()) {
-    if (f is! File || !f.path.endsWith('.json')) continue;
-    final name = f.path.split('/').last;
-    if (name == 'package.json' || name.startsWith('.')) continue;
-    final Object? r;
-    try {
-      r = jsonDecode(f.readAsStringSync());
-    } on FormatException {
-      continue;
-    }
-    if (r is! Map<String, dynamic>) continue;
-    final type = r['resourceType'];
-    if (type is! String || !_canonicalTypes.contains(type)) continue;
-    if (p.types != null && !p.types!.contains(type)) continue;
-    _packageOf[r] = p.id.split('#').first;
-    ctx.cache(r, webPath: _resourcePath(p, r));
-    n++;
-  }
-  // SimpleWorkerContext.loadFromPackageInt: every file in "other"
-  final other = Directory('${dir.path}/other');
-  if (other.existsSync()) {
-    for (final f in other.listSync()) {
-      if (f is File) ctx.binaries[f.path.split('/').last] = f.path;
-    }
-  }
-  log.writeln('# loaded ${p.id}: $n resources');
-}
 
 class _Test {
   _Test(this.attrs, this.rules);
@@ -398,108 +119,10 @@ List<_Test> _parseManifest(String xml) {
   return tests;
 }
 
-Json _read(String path) =>
-    jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
-
-/// [json], a resource, as HL7's R5 parser reads it: a property R5 does not
-/// define is left out (obs-simple's input has minLength, an R6 element).
-/// Walks the R5 definitions in [ctx]: a property is kept when the
-/// definition of its parent has it, as a name or as a choice with one of
-/// the choice's types; `_name` (a primitive's id and extensions) goes with
-/// `name`.
-Json _asR5(_Context ctx, Json json) {
-  final type = json['resourceType'] as String?;
-  final sd = type == null ? null : ctx.fetchTypeDefinitionRaw(type);
-  if (sd == null) return json;
-  return _shape(ctx, json, sd, type!) as Json;
-}
-
-final Expando<Map<String, Json>> _byPath = Expando();
-
-/// Every property [_asR5] left out, to be listed in the output.
-final Set<String> _dropped = {};
-
-Object? _shape(_Context ctx, Object? v, Json sd, String path) {
-  if (v is List) return [for (final x in v) _shape(ctx, x, sd, path)];
-  if (v is! Map<String, dynamic>) return v;
-  final elements = _byPath[sd] ??= {for (final e in snapshotOf(sd)) e.path: e};
-  final out = <String, dynamic>{};
-  for (final entry in v.entries) {
-    final k = entry.key;
-    if (k == 'resourceType' && path == sd['type']) {
-      out[k] = entry.value;
-      continue;
-    }
-    final name = k.startsWith('_') ? k.substring(1) : k;
-    var e = elements['$path.$name'];
-    String? choiceType;
-    if (e == null) {
-      for (final c in elements.values) {
-        final cp = c.path;
-        if (!cp.endsWith('[x]') || !cp.startsWith('$path.')) continue;
-        final base = cp.substring(path.length + 1, cp.length - 3);
-        if (base.contains('.') || !name.startsWith(base)) continue;
-        final suffix = name.substring(base.length);
-        for (final t in c.types) {
-          if (capitalize(t.workingCode) == suffix) {
-            e = c;
-            choiceType = t.workingCode;
-          }
-        }
-      }
-    }
-    if (e == null) {
-      _dropped.add('$path.$k');
-      continue;
-    }
-    if (k.startsWith('_')) {
-      // a primitive's id and extensions: an Element
-      final el = ctx.fetchTypeDefinitionRaw('Element');
-      out[k] =
-          el == null ? entry.value : _shape(ctx, entry.value, el, 'Element');
-      continue;
-    }
-    out[k] = _shapeChild(ctx, entry.value, sd, e, choiceType);
-  }
-  return out;
-}
-
-Object? _shapeChild(
-  _Context ctx,
-  Object? v,
-  Json sd,
-  Json e,
-  String? choiceType,
-) {
-  if (e.hasContentReference) {
-    final ref = e.contentReference!;
-    final target = ref.substring(ref.indexOf('#') + 1);
-    return _shape(ctx, v, sd, target);
-  }
-  final types = e.types;
-  final code = choiceType ?? (types.length == 1 ? types[0].workingCode : null);
-  if (code == null) return v;
-  final byPath =
-      _byPath[sd] ??= {
-        for (final x in snapshotOf(sd)) x.path: x,
-      };
-  final hasChildren = byPath.keys.any((p) => p.startsWith('${e.path}.'));
-  if (hasChildren && (code == 'BackboneElement' || code == 'Element')) {
-    return _shape(ctx, v, sd, e.path);
-  }
-  if (code == 'Resource' || code == 'DomainResource') {
-    if (v is List) return [for (final x in v) x is Json ? _asR5(ctx, x) : x];
-    return v is Json ? _asR5(ctx, v) : v;
-  }
-  final tsd = ctx.fetchTypeDefinitionRaw(code);
-  if (tsd == null || tsd['kind'] == 'primitive-type') return v;
-  return _shape(ctx, v, tsd, tsd['type'] as String);
-}
-
 class _Host implements IEvaluationContext {
   _Host(this.ctx, this.tests);
 
-  final _Context ctx;
+  final PackageContext ctx;
   final List<_Test> tests;
 
   Json? fixture(String fid) {
@@ -616,53 +239,6 @@ class _Host implements IEvaluationContext {
   ) => null;
 }
 
-/// [v] as FHIR JSON writes it: an empty object or array is left out
-/// ("Objects are never empty", R5 json.html), which is how HL7's runner
-/// sees the output, through its object model.
-Object? _asWritten(Object? v) {
-  if (v is Map) {
-    final m = <String, dynamic>{};
-    for (final e in v.entries) {
-      final c = _asWritten(e.value);
-      if (c != null) m[e.key as String] = c;
-    }
-    return m.isEmpty ? null : m;
-  }
-  if (v is List) {
-    final l = [for (final x in v) _asWritten(x)];
-    return l.isEmpty || l.every((x) => x == null) ? null : l;
-  }
-  return v;
-}
-
-/// The first place [a] and [b] differ, or null when they are equal.
-String? _firstDiff(Object? a, Object? b, String at) {
-  if (a is Map && b is Map) {
-    for (final k in {...a.keys, ...b.keys}) {
-      final d = _firstDiff(a[k], b[k], '$at.$k');
-      if (d != null) return d;
-    }
-    return null;
-  }
-  if (a is List && b is List) {
-    for (var i = 0; i < a.length || i < b.length; i++) {
-      if (i >= a.length || i >= b.length) {
-        return '$at: ${a.length} items expected, ${b.length} made';
-      }
-      final d = _firstDiff(a[i], b[i], '$at[$i]');
-      if (d != null) return d;
-    }
-    return null;
-  }
-  if (a == b) return null;
-  String show(Object? v) {
-    final s = jsonEncode(v);
-    return s.length > 160 ? '${s.substring(0, 160)}…' : s;
-  }
-
-  return '$at: expected ${show(a)}, made ${show(b)}';
-}
-
 /// Where [d] is in the snapshot, by element id.
 String _locate(String d, Json expected) {
   final m = RegExp(
@@ -686,28 +262,33 @@ Future<void> main(List<String> args) async {
   final pattern = args.length > 3 ? RegExp(args[3]) : null;
   final out = File(args[2]).openWrite();
   final outDir = Directory('${args[2]}.out')..createSync(recursive: true);
-  final ctx = _Context();
+  // VersionUtilities.getSpecUrl("5.0")
+  final ctx = PackageContext(
+    version: '5.0.0',
+    specUrl: 'http://hl7.org/fhir/R5',
+    pathBinding: r5Validation.pathBinding,
+  );
   for (final p in _contextPackages) {
-    _loadPackage(ctx, p, out);
+    loadPackage(ctx, p, out);
   }
-  _finishLoading(ctx);
+  finishLoading(ctx);
   await out.flush();
 
   final tests = _parseManifest(File(args[0]).readAsStringSync());
   out.writeln('# ${tests.length} tests in the manifest');
   for (final t in tests) {
-    t.source = _asR5(ctx, _read('$jsonDir/${t.id}-input.json'));
+    t.source = asR5(ctx, readJson('$jsonDir/${t.id}-input.json'));
     if (!t.flag('fail')) {
       final e = File('$jsonDir/${t.id}-expected.json');
-      if (e.existsSync()) t.expected = _asR5(ctx, _read(e.path));
+      if (e.existsSync()) t.expected = asR5(ctx, readJson(e.path));
     }
     final inc = t.attrs['include'];
     if (inc != null && inc.isNotEmpty)
-      t.included.add(_asR5(ctx, _read('$jsonDir/$inc.json')));
+      t.included.add(asR5(ctx, readJson('$jsonDir/$inc.json')));
     final reg = t.attrs['register'];
     if (reg != null && reg.isNotEmpty) {
       for (final s in reg.split(',')) {
-        t.included.add(_asR5(ctx, _read('$jsonDir/$s.json')));
+        t.included.add(asR5(ctx, readJson('$jsonDir/$s.json')));
       }
     }
   }
@@ -917,7 +498,7 @@ Future<void> main(List<String> args) async {
         final d =
             exp == null
                 ? 'no expected file'
-                : _firstDiff(_asWritten(exp), _asWritten(t.output), '');
+                : firstDiff(asWritten(exp), asWritten(t.output), '');
         if (d != null) {
           result = 'FAIL';
           detail = 'differs at ${exp == null ? d : _locate(d, exp)}';
@@ -966,8 +547,10 @@ Future<void> main(List<String> args) async {
     await out.flush();
   }
   out
-    ..writeln('# properties R5 does not define, left out: ${_dropped.length}')
-    ..writeln('# ${_dropped.join(' ')}')
+    ..writeln(
+      '# properties R5 does not define, left out: ${droppedProperties.length}',
+    )
+    ..writeln('# ${droppedProperties.join(' ')}')
     ..writeln('# pass $pass, fail $fail');
   await out.close();
   stdout.writeln('pass $pass, fail $fail');

@@ -208,7 +208,7 @@ class DefinitionNavigator {
                 .._slices = []
                 .._manualSlice = {
                   'discriminator': [
-                    {'type': 'type', 'path': r'$this'},
+                    <String, dynamic>{'type': 'type', 'path': r'$this'},
                   ],
                   'ordered': false,
                   'rules': 'closed',
@@ -219,7 +219,8 @@ class DefinitionNavigator {
               final t = path.substring(polymorphicRoot.length);
               var sd = await utils.fetchTypeDefinition(t);
               sd ??= await utils.fetchTypeDefinition(uncapitalize(t));
-              if (sd != null) dn.manualType = {'code': sd['type']};
+              if (sd != null)
+                dn.manualType = <String, dynamic>{'code': sd['type']};
             }
           } else if (dn.current()!.hasSliceName) {
             if (diff && tail(dn.current()!.path) == 'extension') {
@@ -332,7 +333,7 @@ class DefinitionNavigator {
     'path': path,
     'slicing': {
       'discriminator': [
-        {'type': 'value', 'path': 'url'},
+        <String, dynamic>{'type': 'value', 'path': 'url'},
       ],
       'ordered': false,
       'rules': 'open',

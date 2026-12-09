@@ -404,7 +404,13 @@ class ProfileUtilities {
   final SnapshotContext context;
 
   /// The messages raised.
-  final List<SnapshotMessage> messages;
+  List<SnapshotMessage> messages;
+
+  /// HL7's setMessages: raise into [list] from now on, not throw.
+  void setMessages(List<SnapshotMessage> list) {
+    messages = list;
+    wantThrowExceptions = false;
+  }
 
   /// HL7's newSlicingProcessing.
   bool isNewSlicingProcessing = false;
@@ -417,6 +423,16 @@ class ProfileUtilities {
 
   /// HL7's forPublication.
   bool forPublication = false;
+
+  /// HL7's masterSourceFileNames: the pages of the core specification
+  /// (the publisher sets them; the validator does not).
+  Set<String>? masterSourceFileNames;
+
+  /// HL7's localFileNames: the pages of the guide being published.
+  Set<String>? localFileNames;
+
+  /// HL7's setDefWebRoot: [v], ending in '/'.
+  set defWebRoot(String v) => _defWebRoot = v.endsWith('/') ? v : '$v/';
 
   /// HL7's wantFixDifferentialFirstElementType.
   bool wantFixDifferentialFirstElementType = false;
@@ -2714,8 +2730,8 @@ class ProfileUtilities {
     webUrl,
     context.specUrl,
     context.resourceNames,
-    null,
-    null,
+    masterSourceFileNames,
+    localFileNames,
     processRelatives,
   );
 
@@ -4085,9 +4101,14 @@ class ProfileUtilities {
     Json td,
   ) async {
     if (url == null) return false;
-    if (td.targetProfiles.contains(url)) return true;
+    // TypeRefComponent.hasTargetProfile(String): equal, or the same
+    // canonical with a version
+    bool hasTargetProfile(String value) => td.targetProfiles.any(
+      (v) => v == value || v.startsWith('$value|'),
+    );
+    if (hasTargetProfile(url)) return true;
     if (url.contains('|') &&
-        td.targetProfiles.contains(url.substring(0, url.indexOf('|')))) {
+        hasTargetProfile(url.substring(0, url.indexOf('|')))) {
       return true;
     }
     final sd = await findProfile(url);

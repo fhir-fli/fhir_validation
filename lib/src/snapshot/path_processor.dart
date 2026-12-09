@@ -765,7 +765,7 @@ class ProfilePathProcessor {
   /// The slicing HL7 gives a type-sliced element.
   static Json typeSlicing() => {
     'discriminator': [
-      {'type': 'type', 'path': r'$this'},
+      <String, dynamic>{'type': 'type', 'path': r'$this'},
     ],
     'ordered': false,
     'rules': 'closed',
@@ -791,7 +791,7 @@ class ProfilePathProcessor {
         'path': pu.determineTypeSlicePath(path, currentBasePath),
         if (!pu.isNewSlicingProcessing)
           'type': [
-            for (final ts in typeList) {'code': ts.type},
+            for (final ts in typeList) <String, dynamic>{'code': ts.type},
           ],
         'slicing': typeSlicing(),
       };
@@ -874,7 +874,7 @@ class ProfilePathProcessor {
           }
         }
         if (!ts.defn.hasType) {
-          ts.defn.typeList.add({'code': ts.type});
+          ts.defn.typeList.add(<String, dynamic>{'code': ts.type});
         } else if (ts.defn.types.length > 1) {
           throw DefinitionException(
             formatMessage(
@@ -1314,7 +1314,7 @@ class ProfilePathProcessor {
           if (pu.isPrimitive(uncapitalize(t))) t = uncapitalize(t);
           // keep any additional information
           final ntr = pu.getByTypeName(outcome.types, t);
-          if (ntr.isEmpty) ntr.add({'code': t});
+          if (ntr.isEmpty) ntr.add(<String, dynamic>{'code': t});
           outcome.types = ntr;
         }
         final start = cursors.diffCursor;
@@ -1575,19 +1575,23 @@ class ProfilePathProcessor {
         final s = (template['slicing'] ??= <String, dynamic>{}) as Json;
         s['rules'] = 'open';
         s['ordered'] = false;
-        ((s['discriminator'] ??= <dynamic>[]) as List<dynamic>).add({
-          'type': 'value',
-          'path': 'url',
-        });
+        ((s['discriminator'] ??= <dynamic>[]) as List<dynamic>).add(
+          <String, dynamic>{
+            'type': 'value',
+            'path': 'url',
+          },
+        );
         addToResult(template);
       } else if (isJumpingIntoTypeSlicing(ed, template)) {
         final s = (template['slicing'] ??= <String, dynamic>{}) as Json;
         s['rules'] = 'closed';
         s['ordered'] = false;
-        ((s['discriminator'] ??= <dynamic>[]) as List<dynamic>).add({
-          'type': 'type',
-          'path': r'$this',
-        });
+        ((s['discriminator'] ??= <dynamic>[]) as List<dynamic>).add(
+          <String, dynamic>{
+            'type': 'type',
+            'path': r'$this',
+          },
+        );
         addToResult(template);
       }
     }
@@ -2652,7 +2656,9 @@ class ProfilePathProcessor {
           ..min = 0
           ..types = [deepCopy(tr)];
         pu.removeInapplicableTypeConstraints(slice, true);
-        addExtension(slice, extImpliedTypeSlice, {'valueBoolean': true});
+        addExtension(slice, extImpliedTypeSlice, <String, dynamic>{
+          'valueBoolean': true,
+        });
         addToResult(slice);
       }
     }
@@ -2695,7 +2701,7 @@ class ProfilePathProcessor {
         'path': pu.determineTypeSlicePath(diffMatches[0].path, currentBasePath),
         if (!pu.isNewSlicingProcessing)
           'type': [
-            for (final ts in typeList) {'code': ts.type},
+            for (final ts in typeList) <String, dynamic>{'code': ts.type},
           ],
         'slicing': typeSlicing(),
       };
@@ -2760,7 +2766,7 @@ class ProfilePathProcessor {
           );
         }
         if (!ts.defn.hasType) {
-          ts.defn.typeList.add({'code': ts.type});
+          ts.defn.typeList.add(<String, dynamic>{'code': ts.type});
         } else if (ts.defn.types.length > 1) {
           throw DefinitionException(
             formatMessage(
@@ -2888,7 +2894,7 @@ class ProfilePathProcessor {
     for (final bs in realSlices) {
       if (!bs.handled) {
         final fakeDiff = <Json>[
-          {'path': bs.defn.path},
+          <String, dynamic>{'path': bs.defn.path},
         ];
         await copy(
           differential: fakeDiff,

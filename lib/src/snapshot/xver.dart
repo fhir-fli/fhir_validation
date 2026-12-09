@@ -140,12 +140,12 @@ class XVerExtensionManager {
       'kind': 'complex-type',
       'abstract': false,
       'context': [
-        {'type': 'element', 'expression': _head(e)},
+        <String, dynamic>{'type': 'element', 'expression': _head(e)},
       ],
       'type': 'Extension',
       'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Extension',
       'derivation': 'constraint',
-      'differential': {'element': diff},
+      'differential': <String, dynamic>{'element': diff},
     };
     xverSourceVersion[sd] = verSource;
     xverWebPath[sd] =
@@ -163,8 +163,8 @@ class XVerExtensionManager {
     }
     if (path.containsKey('types')) {
       diff
-        ..add({'path': 'Extension.extension', 'max': '0'})
-        ..add({'path': 'Extension.url', 'fixedUri': u});
+        ..add(<String, dynamic>{'path': 'Extension.extension', 'max': '0'})
+        ..add(<String, dynamic>{'path': 'Extension.url', 'fixedUri': u});
       final val = <String, dynamic>{'path': 'Extension.value[x]', 'min': 1};
       diff.add(val);
       _populateTypes(path, val, verTarget);
@@ -185,8 +185,8 @@ class XVerExtensionManager {
         }
       }
       diff
-        ..add({'path': 'Extension.url', 'fixedUri': u})
-        ..add({'path': 'Extension.value[x]', 'max': '0'});
+        ..add(<String, dynamic>{'path': 'Extension.url', 'fixedUri': u})
+        ..add(<String, dynamic>{'path': 'Extension.value[x]', 'max': '0'});
     } else {
       throw StateError(
         'Internal error - attempt to define extension for $u when it is '
@@ -194,7 +194,10 @@ class XVerExtensionManager {
       );
     }
     if (path['modifier'] == true) {
-      diff.insert(0, {'path': 'Extension', 'isModifier': true});
+      diff.insert(0, <String, dynamic>{
+        'path': 'Extension',
+        'isModifier': true,
+      });
     }
     return sd;
   }
@@ -209,11 +212,11 @@ class XVerExtensionManager {
     String epath,
   ) {
     final s = i.replaceAll('[x]', '');
-    diff.add({'path': epath, 'sliceName': s});
+    diff.add(<String, dynamic>{'path': epath, 'sliceName': s});
     if (elt.containsKey('types')) {
       diff
-        ..add({'path': '$epath.extension', 'max': '0'})
-        ..add({'path': '$epath.url', 'fixedUri': s});
+        ..add(<String, dynamic>{'path': '$epath.extension', 'max': '0'})
+        ..add(<String, dynamic>{'path': '$epath.url', 'fixedUri': s});
       final val = <String, dynamic>{'path': '$epath.value[x]', 'min': 1};
       diff.add(val);
       _populateTypes(elt, val, verTarget);
@@ -234,12 +237,12 @@ class XVerExtensionManager {
         }
       }
       diff
-        ..add({'path': '$epath.url', 'fixedUri': s})
-        ..add({'path': '$epath.value[x]', 'max': '0'});
+        ..add(<String, dynamic>{'path': '$epath.url', 'fixedUri': s})
+        ..add(<String, dynamic>{'path': '$epath.value[x]', 'max': '0'});
     } else if (elt.containsKey('ref')) {
       // the content is a problem of context, but the sub-extension still
       // has to be identified
-      diff.add({'path': '$epath.url', 'fixedUri': s});
+      diff.add(<String, dynamic>{'path': '$epath.url', 'fixedUri': s});
     } else {
       throw StateError('Internal error - unknown element $apath');
     }
@@ -277,7 +280,7 @@ class XVerExtensionManager {
           if (targets.isEmpty) tr.remove('targetProfile');
         }
       } else {
-        types.add({'code': _translateDataType(verTarget, s)});
+        types.add(<String, dynamic>{'code': _translateDataType(verTarget, s)});
       }
     }
   }
