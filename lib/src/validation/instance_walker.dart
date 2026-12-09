@@ -867,6 +867,7 @@ class _Walker {
       await _checkRegex(element, type, primitive, value, node);
       _checkFixedAndPattern(definitions.url, element, value, node);
       _checkRange(definitions.url, primitive, element, value, node);
+      _checkLength(element, _fhirTypeOf(element, type), value, node);
     }
     if (_does(InstanceCheck.bindings)) {
       await _bindPrimitive(definitions, element, primitive, value, node);
@@ -1006,6 +1007,59 @@ class _Walker {
       }
     }
   }
+
+  /// ElementDefinition.maxLength, as HL7's InstanceValidator.checkPrimitive
+  /// applies it (hapifhir/org.hl7.fhir.core 89a4df6d): to string, uri,
+  /// oid, uuid, url, canonical, dateTime, date and code values, none when
+  /// it is 0, counting UTF-16 code units (Java String.length), message
+  /// Type_Specific_Checks_DT_Primitive_Length, "value is longer than
+  /// permitted maximum length of {0}". A string over 1 MB is
+  /// Type_Specific_Checks_DT_String_Length instead ("value is longer than
+  /// permitted maximum length of 1 MB (1048576 bytes)"), and an empty one
+  /// is left to the empty-value rule.
+  void _checkLength(
+    ElementNode element,
+    String fhirType,
+    Object? value,
+    LiteralNode node,
+  ) {
+    if (value is! String) return;
+    if (fhirType.toLowerCase() == 'string') {
+      if (value.isEmpty) return;
+      if (value.length > _maxStringLength) {
+        results.addResult(
+          node,
+          'value is longer than permitted maximum length of 1 MB '
+          '(1048576 bytes)',
+          Severity.error,
+        );
+        return;
+      }
+    } else if (!_lengthChecked.contains(fhirType)) {
+      return;
+    }
+    final max = int.tryParse(
+      element.node.getChildByName('maxLength')?.primitiveValue ?? '',
+    );
+    if (max == null || max == 0 || value.length <= max) return;
+    results.addResult(
+      node,
+      'value is longer than permitted maximum length of $max',
+      Severity.error,
+    );
+  }
+
+  static const _maxStringLength = 1048576;
+  static const _lengthChecked = {
+    'uri',
+    'oid',
+    'uuid',
+    'url',
+    'canonical',
+    'dateTime',
+    'date',
+    'code',
+  };
 
   void _checkRange(
     String? url,

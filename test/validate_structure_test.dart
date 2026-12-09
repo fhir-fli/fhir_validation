@@ -330,6 +330,68 @@ void main() {
         contains('Value "yesterday" is not a valid date format.'),
       );
     });
+
+    // ElementDefinition.maxLength, as HL7's InstanceValidator.checkPrimitive
+    // applies it (hapifhir/org.hl7.fhir.core 89a4df6d): string, uri, oid,
+    // uuid, url, canonical, dateTime, date and code; 0 means no limit;
+    // Type_Specific_Checks_DT_Primitive_Length, "value is longer than
+    // permitted maximum length of {0}". It was not checked before 0.13.11.
+    group('maxLength', () {
+      Future<List<String>> run(String type, Object value, int maxLength) async {
+        final node = ObjectNode(path: 'Patient')
+          ..children.add(
+            PropertyNode(path: 'Patient.x')
+              ..key = ValueNode('x', 'x')
+              ..value = LiteralNode(value, '$value', path: 'Patient.x'),
+          );
+        final results = await validateStructure(
+          model: testModel,
+          node: node,
+          elements: {
+            'Patient.x': element({
+              'path': 'Patient.x',
+              'maxLength': maxLength,
+              'type': [
+                {'code': type},
+              ],
+            }),
+          },
+          type: 'Patient',
+          resourceCache: CanonicalResourceCache(),
+        );
+        return [
+          for (final r in results.results)
+            if (r.diagnostics.contains('maximum length')) r.diagnostics,
+        ];
+      }
+
+      test('a string longer than maxLength is an error', () async {
+        expect(await run('string', 'abcdef', 5), [
+          'value is longer than permitted maximum length of 5',
+        ]);
+      });
+      test('a string as long as maxLength is not', () async {
+        expect(await run('string', 'abcde', 5), isEmpty);
+      });
+      test('a code and a uri are limited too', () async {
+        expect(await run('code', 'abcdef', 5), hasLength(1));
+        expect(await run('uri', 'urn:abcdef', 5), hasLength(1));
+      });
+      test('maxLength 0 is no limit', () async {
+        expect(await run('string', 'abcdef', 0), isEmpty);
+      });
+      test('a string over 1 MB gets the 1 MB message instead', () async {
+        // Type_Specific_Checks_DT_String_Length, "value is longer than
+        // permitted maximum length of 1 MB (1048576 bytes)".
+        const message =
+            'value is longer than permitted maximum length of 1 MB '
+            '(1048576 bytes)';
+        expect(await run('string', 'a' * 1048577, 5), [message]);
+      });
+      test('an integer is not limited by length', () async {
+        expect(await run('integer', 123456, 5), isEmpty);
+      });
+    });
   });
 }
 
