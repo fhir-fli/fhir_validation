@@ -2,29 +2,37 @@
 
 ## [0.13.12]
 
-- fixed[x] and pattern[x] are checked on complex types too, after HL7's
-  InstanceValidator.checkFixedValue (hapifhir/org.hl7.fhir.core 89a4df6d),
-  in `lib/src/validation/fixed_value.dart`: Quantity and its profiles,
-  Address, ContactPoint, Attachment, Identifier, Coding, HumanName,
-  CodeableConcept, Timing, Period, Range, Ratio, SampledData and Reference,
-  with HL7's messages. A fixed value allows nothing it leaves out; a
-  pattern allows more; a fixed value with no extensions bans them, on a
-  primitive's `_x` partner too. Only primitive values were checked before.
-- The primitive check now gives HL7's message (`Value is 'x' but is fixed
-  to 'y' in the profile url#id`) for fixed and pattern alike, in place of
-  our own two.
-- Not copied from HL7, each written up in fixed_value.dart: its HumanName
-  check counts family, given, prefix and suffix in one shared list, so a
-  name equal to a fixed one fails (seen on validator_cli 7.0.2); it reads
-  Address.postalCode from a `zip` child that does not exist; it drops a
-  pattern address line that is not found; for complex types its message
-  names the parent element's id.
-- Measured: 12 hand-made cases give the same messages as validator_cli
-  7.0.2, apart from the differences above. The 3,022 R4B examples (2,510
-  clean, 512 with errors) and the 82 US Core 3.1.0 examples (42 claim a
-  profile with a complex fixed or pattern value) give the same results as
-  0.13.11. A US Core BMI example with its LOINC code changed now fails its
-  pattern.
+- fixed[x] and pattern[x] are checked on every type, by the rule
+  ElementDefinition gives (fixed: "an exact match"; pattern: "each element
+  provided in the pattern[x] array must (recursively) match at least one
+  element from the instance array"), with HL7's messages
+  (InstanceValidator.checkFixedValue, hapifhir/org.hl7.fhir.core
+  89a4df6d). Only primitive values were checked before. A primitive's id
+  and extensions count too, from its `_x` partner or, in a typed
+  definition, the primitive itself.
+- The primitive message is now HL7's (`Value is 'x' but is fixed to 'y' in
+  the profile url#id`) for fixed and pattern alike, in place of our two.
+- `validateFhirString` walks the text it is given. It used to decode and
+  re-encode it, so `4.50` reached the checks as `4.5`, and lines and
+  columns pointed into the re-encoded text. `validateFhirMap` still has
+  only numbers.
+- Where HL7 reports differently, on purpose (each in fixed_value.dart):
+  HL7 compares a fixed list of parts for 15 types, so it skips
+  Address.type, ContactPoint.rank, Timing.code and more, and says
+  "Unhandled fixed value type" for Timing.repeat; it wants a pattern's
+  given names, events and extensions in the same count and order; its
+  HumanName check shares one list among the parts, so a name equal to the
+  fixed one fails; it reads postal codes from `zip`; it drops a pattern
+  address line not found; it names the parent element in the message.
+- Not yet like HL7: a fixed decimal in a definition read with `jsonDecode`
+  has lost its text, so `4.50` matches a fixed `4.5` there (HL7: error).
+  A typed definition keeps the text.
+- Measured: tool/hl7_cases (19 cases, validator_cli 7.0.2 output beside
+  ours) differ only as listed above. A fresh review's mutations of each
+  rule each fail a test. The 3,022 R4B examples (2,510 clean, 512 with
+  errors) and 82 US Core 3.1.0 examples (42 claim a profile with a
+  complex fixed or pattern value) give the same results as 0.13.11.
+- `tool/validate_examples.dart` validates each file's text.
 
 ## [0.13.11]
 
