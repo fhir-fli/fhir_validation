@@ -1,5 +1,31 @@
 # fhir_validation
 
+## [0.13.12]
+
+- fixed[x] and pattern[x] are checked on complex types too, after HL7's
+  InstanceValidator.checkFixedValue (hapifhir/org.hl7.fhir.core 89a4df6d),
+  in `lib/src/validation/fixed_value.dart`: Quantity and its profiles,
+  Address, ContactPoint, Attachment, Identifier, Coding, HumanName,
+  CodeableConcept, Timing, Period, Range, Ratio, SampledData and Reference,
+  with HL7's messages. A fixed value allows nothing it leaves out; a
+  pattern allows more; a fixed value with no extensions bans them, on a
+  primitive's `_x` partner too. Only primitive values were checked before.
+- The primitive check now gives HL7's message (`Value is 'x' but is fixed
+  to 'y' in the profile url#id`) for fixed and pattern alike, in place of
+  our own two.
+- Not copied from HL7, each written up in fixed_value.dart: its HumanName
+  check counts family, given, prefix and suffix in one shared list, so a
+  name equal to a fixed one fails (seen on validator_cli 7.0.2); it reads
+  Address.postalCode from a `zip` child that does not exist; it drops a
+  pattern address line that is not found; for complex types its message
+  names the parent element's id.
+- Measured: 12 hand-made cases give the same messages as validator_cli
+  7.0.2, apart from the differences above. The 3,022 R4B examples (2,510
+  clean, 512 with errors) and the 82 US Core 3.1.0 examples (42 claim a
+  profile with a complex fixed or pattern value) give the same results as
+  0.13.11. A US Core BMI example with its LOINC code changed now fails its
+  pattern.
+
 ## [0.13.11]
 
 - ElementDefinition.maxLength is checked, as HL7's
