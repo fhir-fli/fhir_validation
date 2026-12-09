@@ -64,9 +64,9 @@ Future<void> main(List<String> args) async {
     final name = f.uri.pathSegments.last;
     String line;
     try {
-      final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
-      final r = await engine.validateFhirMap(
-        structureToValidate: json,
+      // The file's own text, so a decimal is checked as written.
+      final r = await engine.validateFhirString(
+        structureToValidate: f.readAsStringSync(),
         resourceCache: cache,
       );
       final errors = [

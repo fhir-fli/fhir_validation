@@ -1,0 +1,19 @@
+o1-high-100.json	0	
+o10-timing-equal.json	0	
+o11-timing-frequency-differs.json	1	Observation.effectiveTiming.repeat.frequency: Value is '3' but is fixed to '2' in the profile http://example.org/fixed-timing|4.3.0#Observation.effective[x]
+o12-pattern-timing-extras.json	1	Observation.effectiveTiming.extension[1]: The extension http://example.org/other could not be found so is not allowed here
+o2-high-100.0.json	1	Observation.referenceRange[0].high.value: Value is '100.0' but is fixed to '100' in the profile http://example.org/fixed-high|4.3.0#Observation.referenceRange.high
+o3-cholesterol-exact.json	0	
+o4-second-coding.json	1	Observation.code: Expected 1 but found 2 coding elements
+o5-unit-not-fixed.json	1	Observation.referenceRange[0].high.unit: The element unit is present in the instance but not allowed in the applicable fixed value specified in profile
+o6-value-missing.json	2	Observation.referenceRange[0].high.value: Missing element 'value' - required by fixed value assigned in profile http://hl7.org/fhir/StructureDefinition/cholesterol|4.3.0 | Observation.referenceRange[0].high.unit: The element unit is present in the instance but not allowed in the applicable fixed value specified in profile
+o7-pattern-extra-coding.json	0	
+o8-pattern-coding-missing.json	1	Observation.code: The pattern [system http://loinc.org, code 35217-9, and display 'Triglyceride [Moles/​volume] in Serum or Plasma'] defined in the profile http://hl7.org/fhir/StructureDefinition/triglyceride|4.3.0 not found. Issues: [Observation.code.coding[0].code: Value is '2571-8' but is fixed to '35217-9' in the profile http://hl7.org/fhir/StructureDefinition/triglyceride|4.3.0#Observation.code, Observation.code.coding[0].display: Missing element 'display' - required by fixed value assigned in profile http://hl7.org/fhir/StructureDefinition/triglyceride|4.3.0]
+o9-cholesterol-4.50.json	0	
+p1-name-equal.json	0	
+p2-name-extra-given.json	1	Patient.name[0]: Expected 1 but found 2 given elements
+p3-fixed-code-extension.json	1	Patient.gender: No extensions allowed, as the specified fixed value doesn't contain any extensions
+p4-pattern-code-extension.json	0	
+p5-pattern-given-other-first.json	0	
+p6-address-equal.json	0	
+p7-address-type-differs.json	1	Patient.address[0].type: Value is 'physical' but is fixed to 'postal' in the profile http://example.org/fixed-address|4.3.0#Patient.address
