@@ -1,77 +1,81 @@
 FHIR Validation tool Version 7.0.2 (Git# de3463393298). Built 2026-10-15T16:42:38.193Z (54 days old)
   Java:   17.0.21.1 from /usr/lib/jvm/java-17-openjdk-amd64 on amd64 (64bit). 14664MB available
   Paths:  Current = /home/grey/.cache/claude-tmp/claude-1000/s/823995842797/scratchpad/hl7work-tp, Package Cache = /home/grey/.fhir/packages
-  Params: in/o10-timing-equal.json in/o11-timing-frequency-differs.json in/o12-pattern-timing-extras.json in/o1-high-100.json in/o2-high-100.0.json in/o3-cholesterol-exact.json in/o4-second-coding.json in/o5-unit-not-fixed.json in/o6-value-missing.json in/o7-pattern-extra-coding.json in/o8-pattern-coding-missing.json in/o9-cholesterol-4.50.json in/p1-name-equal.json in/p2-name-extra-given.json in/p3-fixed-code-extension.json in/p4-pattern-code-extension.json in/p5-pattern-given-other-first.json in/p6-address-equal.json in/p7-address-type-differs.json in/t1-simplequantity-comparator.json in/t2-simplequantity-plain.json in/t3-either-one-holds.json in/t4-either-both-hold.json in/t5-either-none-holds.json in/t6-unknown-profile.json -version 4.3.0 -tx n/a -ig ig
+  Params: in/o10-timing-equal.json in/o11-timing-frequency-differs.json in/o12-pattern-timing-extras.json in/o13-fixed-quantity-given-string.json in/o14-high-4-against-4.0.json in/o1-high-100.json in/o2-high-100.0.json in/o3-cholesterol-exact.json in/o4-second-coding.json in/o5-unit-not-fixed.json in/o6-value-missing.json in/o7-pattern-extra-coding.json in/o8-pattern-coding-missing.json in/o9-cholesterol-4.50.json in/p1-name-equal.json in/p2-name-extra-given.json in/p3-fixed-code-extension.json in/p4-pattern-code-extension.json in/p5-pattern-given-other-first.json in/p6-address-equal.json in/p7-address-type-differs.json in/t1-simplequantity-comparator.json in/t2-simplequantity-plain.json in/t3-either-one-holds.json in/t4-either-both-hold.json in/t5-either-none-holds.json in/t6-unknown-profile.json -version 4.3.0 -tx n/a -ig ig
   Locale: United States/US
   Jurisdiction: United States of America
 Loading
   Loading FHIR v4.3.0 from hl7.fhir.r4b.core#4.3.0
-  Load hl7.terminology.r4#6.2.0 - 4288 resources (00:12.434)
-  Load hl7.fhir.uv.extensions.r4#5.2.0 - 759 resources (00:03.624)
+  Load hl7.terminology.r4#6.2.0 - 4288 resources (00:08.097)
+  Load hl7.fhir.uv.extensions.r4#5.2.0 - 759 resources (00:02.622)
   Loaded FHIR - 8372 resources (00:00.000)
   Terminology Cache at /tmp/default-tx-cache/r4
-  Terminology server null - Version n/a: No Terminology Server (00:00.012)
-  Load hl7.terminology#7.5.0 - 4190 resources (00:01.984)
-  Load hl7.terminology.r5#7.5.0 - 4190 resources (00:00.371)
-  Load hl7.fhir.uv.extensions#5.4.1 - 885 resources (00:01.803)
-  Load ig - 11 resources (00:00.234)
+  Terminology server null - Version n/a: No Terminology Server (00:00.011)
+  Load hl7.terminology#7.5.0 - 4190 resources (00:01.302)
+  Load hl7.terminology.r5#7.5.0 - 4190 resources (00:00.350)
+  Load hl7.fhir.uv.extensions#5.4.1 - 885 resources (00:01.587)
+  Load ig - 13 resources (00:00.211)
   Package Summary: [hl7.fhir.r4b.core#4.3.0, hl7.fhir.xver-extensions#0.1.0, hl7.terminology.r4#6.2.0, hl7.fhir.uv.extensions.r4#5.2.0, hl7.terminology#7.5.0, hl7.terminology.r5#7.5.0, hl7.fhir.uv.extensions#5.4.1]
   Get set... 
-  ...go! (00:03.186)
+  ...go! (00:02.103)
 Cached new session. Cache size = 1
-Sources to validate: in/o10-timing-equal.jsonin/o11-timing-frequency-differs.jsonin/o12-pattern-timing-extras.jsonin/o1-high-100.jsonin/o2-high-100.0.jsonin/o3-cholesterol-exact.jsonin/o4-second-coding.jsonin/o5-unit-not-fixed.jsonin/o6-value-missing.jsonin/o7-pattern-extra-coding.jsonin/o8-pattern-coding-missing.jsonin/o9-cholesterol-4.50.jsonin/p1-name-equal.jsonin/p2-name-extra-given.jsonin/p3-fixed-code-extension.jsonin/p4-pattern-code-extension.jsonin/p5-pattern-given-other-first.jsonin/p6-address-equal.jsonin/p7-address-type-differs.jsonin/t1-simplequantity-comparator.jsonin/t2-simplequantity-plain.jsonin/t3-either-one-holds.jsonin/t4-either-both-hold.jsonin/t5-either-none-holds.jsonin/t6-unknown-profile.json
+Sources to validate: in/o10-timing-equal.jsonin/o11-timing-frequency-differs.jsonin/o12-pattern-timing-extras.jsonin/o13-fixed-quantity-given-string.jsonin/o14-high-4-against-4.0.jsonin/o1-high-100.jsonin/o2-high-100.0.jsonin/o3-cholesterol-exact.jsonin/o4-second-coding.jsonin/o5-unit-not-fixed.jsonin/o6-value-missing.jsonin/o7-pattern-extra-coding.jsonin/o8-pattern-coding-missing.jsonin/o9-cholesterol-4.50.jsonin/p1-name-equal.jsonin/p2-name-extra-given.jsonin/p3-fixed-code-extension.jsonin/p4-pattern-code-extension.jsonin/p5-pattern-given-other-first.jsonin/p6-address-equal.jsonin/p7-address-type-differs.jsonin/t1-simplequantity-comparator.jsonin/t2-simplequantity-plain.jsonin/t3-either-one-holds.jsonin/t4-either-both-hold.jsonin/t5-either-none-holds.jsonin/t6-unknown-profile.json
 Validating
   Validate in/o10-timing-equal.json
- 00:00.660
+ 00:00.594
   Validate in/o11-timing-frequency-differs.json
- 00:00.163
+ 00:00.092
   Validate in/o12-pattern-timing-extras.json
- 00:01.654
-  Validate in/o1-high-100.json
+ 00:01.065
+  Validate in/o13-fixed-quantity-given-string.json
  00:00.078
-  Validate in/o2-high-100.0.json
- 00:00.073
-  Validate in/o3-cholesterol-exact.json
- 00:00.089
-  Validate in/o4-second-coding.json
- 00:00.074
-  Validate in/o5-unit-not-fixed.json
- 00:00.050
-  Validate in/o6-value-missing.json
- 00:00.064
-  Validate in/o7-pattern-extra-coding.json
- 00:00.062
-  Validate in/o8-pattern-coding-missing.json
- 00:00.085
-  Validate in/o9-cholesterol-4.50.json
- 00:00.057
-  Validate in/p1-name-equal.json
- 00:00.052
-  Validate in/p2-name-extra-given.json
- 00:00.057
-  Validate in/p3-fixed-code-extension.json
+  Validate in/o14-high-4-against-4.0.json
+ 00:00.066
+  Validate in/o1-high-100.json
  00:00.069
-  Validate in/p4-pattern-code-extension.json
- 00:00.038
-  Validate in/p5-pattern-given-other-first.json
- 00:00.033
-  Validate in/p6-address-equal.json
- 00:00.042
-  Validate in/p7-address-type-differs.json
- 00:00.042
-  Validate in/t1-simplequantity-comparator.json
- 00:00.226
-  Validate in/t2-simplequantity-plain.json
+  Validate in/o2-high-100.0.json
+ 00:00.065
+  Validate in/o3-cholesterol-exact.json
+ 00:00.069
+  Validate in/o4-second-coding.json
+ 00:00.059
+  Validate in/o5-unit-not-fixed.json
+ 00:00.044
+  Validate in/o6-value-missing.json
+ 00:00.050
+  Validate in/o7-pattern-extra-coding.json
+ 00:00.053
+  Validate in/o8-pattern-coding-missing.json
  00:00.054
+  Validate in/o9-cholesterol-4.50.json
+ 00:00.049
+  Validate in/p1-name-equal.json
+ 00:00.038
+  Validate in/p2-name-extra-given.json
+ 00:00.034
+  Validate in/p3-fixed-code-extension.json
+ 00:00.051
+  Validate in/p4-pattern-code-extension.json
+ 00:00.047
+  Validate in/p5-pattern-given-other-first.json
+ 00:00.029
+  Validate in/p6-address-equal.json
+ 00:00.051
+  Validate in/p7-address-type-differs.json
+ 00:00.038
+  Validate in/t1-simplequantity-comparator.json
+ 00:00.179
+  Validate in/t2-simplequantity-plain.json
+ 00:00.038
   Validate in/t3-either-one-holds.json
- 00:00.067
+ 00:00.040
   Validate in/t4-either-both-hold.json
- 00:00.067
+ 00:00.038
   Validate in/t5-either-none-holds.json
- 00:00.049
+ 00:00.048
   Validate in/t6-unknown-profile.json
- 00:00.049
-Done. Times: Loading: 00:23.953, validation: 00:03.983 (#25). Memory = 693Mb
+ 00:00.036
+Done. Times: Loading: 00:16.468, validation: 00:03.102 (#27). Memory = 512Mb
 
 -- in/o10-timing-equal.json ----------------------------------------
 *FAILURE*: 1 errors, 3 warnings, 0 notes
@@ -98,6 +102,23 @@ Done. Times: Loading: 00:23.953, validation: 00:03.983 (#25). Memory = 693Mb
   Error @ Observation.effective.ofType(Timing) (line 21, col3): Expected 1 but found 2 event elements, validating against http://example.org/pattern-timing|4.3.0
   Error @ Observation.effective.ofType(Timing) (line 21, col3): Extensions count mismatch: expected 1 but found 2, validating against http://example.org/pattern-timing|4.3.0
 ------------------------------------------------------------------------------
+
+-- in/o13-fixed-quantity-given-string.json -----------------------------------------------
+*FAILURE*: 2 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.value.ofType(string).value (line 21, col24): Missing element 'value' - required by fixed value assigned in profile http://example.org/fixed-value-quantity|4.3.0, validating against http://example.org/fixed-value-quantity|4.3.0
+  Error @ Observation.value.ofType(string).unit (line 21, col24): Missing element 'unit' - required by fixed value assigned in profile http://example.org/fixed-value-quantity|4.3.0, validating against http://example.org/fixed-value-quantity|4.3.0
+------------------------------------------------------------------------------------------
+
+-- in/o14-high-4-against-4.0.json ----------------------------------------
+*FAILURE*: 1 errors, 3 warnings, 0 notes
+  Warning @ Observation (line 1, col2): Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation), validating against Base FHIR Standard
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have a performer
+  Warning @ Observation (line 1, col2): Best Practice Recommendation: In general, all observations should have an effective[x] ()
+  Error @ Observation.referenceRange[0].high.value (line 24, col15): Value is '4' but is fixed to '4.0' in the profile http://example.org/fixed-high-4.0|4.3.0#Observation.referenceRange, validating against http://example.org/fixed-high-4.0|4.3.0
+--------------------------------------------------------------------------
 
 -- in/o1-high-100.json ----------------------------------------
 Success: 0 errors, 3 warnings, 0 notes
@@ -271,4 +292,4 @@ Success: 0 errors, 5 warnings, 0 notes
   Error @ Observation.referenceRange[0].low (line 17, col5): Unknown profile http://example.org/no-such-quantity, validating against http://example.org/low-unknown|4.3.0
 ----------------------------------------------------------------------
 
-Done. Times: Loading: 00:23.953, validation: 00:03.983 (#25). Max Memory = 14Gb
+Done. Times: Loading: 00:16.468, validation: 00:03.102 (#27). Max Memory = 14Gb
