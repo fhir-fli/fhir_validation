@@ -7,6 +7,8 @@
 #
 # Needs ~/.fhir/validator_cli.jar (HL7's validator). HL7's CLI is given the
 # definition as the test's file has it, without its snapshot.
+# COMPARE_ONLY=1: compare again what an earlier run left in <dump>/java,
+# without running HL7's CLI.
 set -u
 dump=${1:?dump dir}
 vdir=${2:?validator dir}
@@ -29,10 +31,11 @@ while IFS=$'\t' read -r file version url packages files; do
   IFS=',' read -ra fs <<< "$files"
   for f in "${fs[@]}"; do [ -n "$f" ] && igs+=(-ig "$vdir/$f"); done
   ver=$(python3 -I -c 'import sys;print({"4.0":"4.0.1","4.3":"4.3.0","5.0":"5.0.0"}[sys.argv[1]])' "$version")
-  (cd "$work" && timeout 900 java -jar "$HOME/.fhir/validator_cli.jar" snapshot \
+  [ "${COMPARE_ONLY:-}" = 1 ] || (cd "$work" && timeout 900 java -jar "$HOME/.fhir/validator_cli.jar" snapshot \
     "$base.in.json" -version "$ver" "${igs[@]}" -tx n/a \
     -output "$base.java.json" > "$base.log" 2>&1)
   rc=$?
+  [ "${COMPARE_ONLY:-}" = 1 ] && rc=
   result=$(python3 -I "$here/snapshot_compare.py" compare \
     "$dump/$file" "$work/$base.java.json")
   printf '%s\t%s\t%s\t%s\n' "$file" "$url" "$rc" "$result" >> "$out"

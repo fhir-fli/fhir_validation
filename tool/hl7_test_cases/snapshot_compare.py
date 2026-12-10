@@ -11,6 +11,11 @@
         validation reads from each snapshot element (VALIDATION_KEYS, and
         the binding's strength and value set, and the constraint keys);
         the other keys (text, mappings, extensions) are counted apart.
+        HL7's CLI (7.0.2) gives the core definitions it loads canonicals
+        pinned to the core version (ValueSet/languages|4.0.1 in a
+        binding, StructureDefinition/Patient|4.0.1 in a targetProfile);
+        a pin is taken off both sides before comparing, and the elements
+        that differ only by one are counted apart.
 """
 import json
 import sys
@@ -54,12 +59,30 @@ def extract(vdir, url, files, out):
     return 1
 
 
-def shape(e):
+def unpin(url):
+    return url.split('|')[0] if isinstance(url, str) else url
+
+
+def unpin_types(types):
+    out = []
+    for t in types:
+        t = dict(t)
+        for k in ('profile', 'targetProfile'):
+            if k in t:
+                t[k] = [unpin(u) for u in t[k]]
+        out.append(t)
+    return out
+
+
+def shape(e, pins=True):
     s = {k: e[k] for k in sorted(e)
          if k in VALIDATION_KEYS or k.startswith(VALIDATION_PREFIXES)}
+    if not pins and 'type' in s:
+        s['type'] = unpin_types(s['type'])
     b = e.get('binding')
     if isinstance(b, dict):
-        s['binding'] = [b.get('strength'), b.get('valueSet')]
+        vs = b.get('valueSet')
+        s['binding'] = [b.get('strength'), vs if pins else unpin(vs)]
     s['constraint'] = sorted(c.get('key', '') for c in e.get('constraint', []))
     return s
 
@@ -92,8 +115,11 @@ def compare(ours, hl7):
                 f'HL7 only {only_b}; ours only {only_a}')
     diffs = []
     other = 0
+    pinned = 0
     for x, y in zip(a, b):
-        sx, sy = shape(x), shape(y)
+        if shape(x) != shape(y) and shape(x, False) == shape(y, False):
+            pinned += 1
+        sx, sy = shape(x, False), shape(y, False)
         for k in sorted(set(sx) | set(sy)):
             if sx.get(k) != sy.get(k):
                 diffs.append(f"{y.get('id')} {k}: ours "
@@ -103,7 +129,8 @@ def compare(ours, hl7):
             if k not in sx and k not in sy and x.get(k) != y.get(k):
                 other += 1
     if not diffs:
-        return f'same (other keys differing: {other})'
+        return (f'same (pins only: {pinned} elements; '
+                f'other keys differing: {other})')
     return f'differ: {len(diffs)}; ' + ' | '.join(diffs[:4])
 
 
