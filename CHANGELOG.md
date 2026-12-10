@@ -1,5 +1,23 @@
 # fhir_validation
 
+## [0.13.16]
+
+- A slicing discriminator is read through the definitions as HL7's
+  FHIRPathEngine.evaluateDefinition reads it: a name step takes the
+  first matching child that is not itself sliced (so a sliced child
+  gives its first slice); a sliced starting element goes on from its
+  first slice with min > 0 (pickMandatorySlice over getSliceList,
+  reslices included); an element with no children of its own goes on
+  through its type's profile (fetchStructureByType, with HL7's errors
+  when it has no type, several types or several profiles); `ofType(T)`
+  on an element without type T reaches nothing, and is no error.
+- An element whose profile spells out children but leaves a choice of
+  types open also takes the children of the value's own type, reported
+  from the profile (InstanceValidator.validateElement, mergeChildLists).
+- Measured on HL7's validator suite (run-876e36e-discriminators.tsv):
+  valid resources reported invalid 31 to 23; agreement 727 to 735;
+  missed unchanged at 259.
+
 ## [0.13.15]
 
 - `FhirValidationEngine(model, allowExamples: true)`: an extension whose
