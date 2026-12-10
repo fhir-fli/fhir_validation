@@ -3,14 +3,25 @@
 // validation step, as it goes.
 //
 //   dart run tool/hl7_test_cases/run_suite.dart <validator dir> <out.tsv>
-//       [test name pattern]
+//       [test name pattern] [--snapshots=<dir>]
+//
+// --snapshots=<dir>: each StructureDefinition a test's own files give
+// without a snapshot is written to <dir> as the validator read it, its
+// snapshot generated (or not, when generation failed), with a line in
+// <dir>/index.tsv naming the test's FHIR version, packages and files (and
+// why generation failed, when it did), for
+// tool/hl7_test_cases/snapshot_crosscheck.sh to have HL7's validator
+// generate the same snapshots.
 //
 // <validator dir> is the suite's validator/ folder (manifest.json,
 // outcomes/java). Packages come from ~/.fhir/packages (the FHIR package
 // cache); one that is not there is fetched from packages.fhir.org into it.
 //
-// Last run: suite commit 876e36e0 (2026-12-08), results in
-// run-876e36e.tsv, counts in summary-876e36e.txt (summarize.py).
+// Runs: suite commit 876e36e0 (2026-12-08). Before snapshot generation:
+// run-876e36e.tsv, counts in summary-876e36e.txt (summarize.py). With
+// it (2026-12-09): run-876e36e-snapshots.tsv, summary-876e36e-snapshots.txt,
+// and each generated snapshot against HL7's validator 7.0.10 in
+// snapshots-876e36e-vs-hl7-7.0.10.tsv (snapshot_crosscheck.sh).
 //
 // What the suite asks (its readme.md): "the validators should agree about
 // what is and isn't valid"; messages and counts may differ. So each line
@@ -30,6 +41,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
 import 'package:fhir_r5_validation/fhir_r5_validation.dart' show r5Validation;
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
 
 final String _home = Platform.environment['HOME']!;
 final _packages = '$_home/.fhir/packages';
@@ -75,6 +87,7 @@ const _releaseOf = {'4.0': 'R4', '4.3': 'R4B', '5.0': 'R5'};
 const _handled = {
   'name',
   'file',
+  'package-map',
   'java',
   'description',
   'explanation',
@@ -228,15 +241,29 @@ final Map<
 _read = {};
 
 /// Loads [idAndVersion] and its dependencies (not the core) into [cache].
-/// Returns the ones that could not be had.
+/// Returns the ones that could not be had. A dependency named in the
+/// test's [packageMap] ("package-map": id#version -> a .tgz in the suite)
+/// is read from that file, as HL7's test runner reads it
+/// (ValidationTests.fetchByPackage).
 Future<List<String>> _loadPackage(
   String idAndVersion,
   String validatorDir,
-  void Function(Map<String, dynamic>) see, [
+  void Function(Map<String, dynamic>) see, {
+  Map<String, String> packageMap = const {},
   Set<String>? done,
-]) async {
+}) async {
   final seen = done ?? <String>{};
   if (!seen.add(idAndVersion)) return const [];
+  final mapped = packageMap[idAndVersion];
+  if (mapped != null && mapped != idAndVersion) {
+    return _loadPackage(
+      mapped,
+      validatorDir,
+      see,
+      packageMap: packageMap,
+      done: seen,
+    );
+  }
   final read =
       _read[idAndVersion] ??= await () async {
         final dir = await _package(idAndVersion, validatorDir);
@@ -261,7 +288,13 @@ Future<List<String>> _loadPackage(
   read.canonicals.forEach(see);
   return [
     for (final d in read.dependencies)
-      ...await _loadPackage(d, validatorDir, see, seen),
+      ...await _loadPackage(
+        d,
+        validatorDir,
+        see,
+        packageMap: packageMap,
+        done: seen,
+      ),
   ];
 }
 
@@ -316,11 +349,29 @@ List<({String severity, int? line, String text, bool tx})> _expected(File f) {
 
 bool _isError(String severity) => severity == 'error' || severity == 'fatal';
 
-Future<void> main(List<String> args) async {
+Future<void> main(List<String> argv) async {
+  const dumpFlag = '--snapshots=';
+  final dumpDir =
+      argv
+          .where((a) => a.startsWith(dumpFlag))
+          .map((a) => a.substring(dumpFlag.length))
+          .firstOrNull;
+  final args = [
+    for (final a in argv)
+      if (!a.startsWith(dumpFlag)) a,
+  ];
   if (args.length < 2 || args.length > 3) {
-    stderr.writeln('usage: run_suite <validator dir> <out.tsv> [name pattern]');
+    stderr.writeln(
+      'usage: run_suite <validator dir> <out.tsv> [name pattern] '
+      '[--snapshots=<dir>]',
+    );
     exit(64);
   }
+  final dumpIndex =
+      dumpDir == null
+          ? null
+          : (File('$dumpDir/index.tsv')
+            ..createSync(recursive: true)).openWrite();
   final dir = args[0];
   final only = args.length > 2 ? RegExp(args[2]) : null;
   final manifest =
@@ -410,11 +461,39 @@ Future<void> main(List<String> args) async {
             }
           }
 
+          // the test's own files and packages, and the definitions in its
+          // files held without a snapshot, for --snapshots
+          final ownFiles = <String>[];
+          final ownPackages = <String>[...bases[version]!];
+          final noSnapshot = <String>{};
+          void noteOwn(String file, Map<String, dynamic> j) {
+            ownFiles.add(file);
+            for (final c in _canonicalsOf(j)) {
+              if (c['resourceType'] == 'StructureDefinition' &&
+                  (c['snapshot'] as Map<String, dynamic>?)?['element'] ==
+                      null) {
+                noSnapshot.add(c['url'] as String);
+              }
+            }
+          }
+
           Future<void> load(Map<String, dynamic> from) async {
             for (final p
                 in (from['packages'] as List<dynamic>? ?? const [])
                     .cast<String>()) {
-              final missing = await _loadPackage(p, dir, seeAll);
+              ownPackages.add(p);
+              final missing = await _loadPackage(
+                p,
+                dir,
+                seeAll,
+                packageMap: {
+                  for (final MapEntry(:key, :value)
+                      in (test['package-map'] as Map<String, dynamic>? ??
+                              const {})
+                          .entries)
+                    key: value as String,
+                },
+              );
               notes.addAll([for (final m in missing) 'package missing $m']);
             }
             for (final s
@@ -427,6 +506,7 @@ Future<void> main(List<String> args) async {
                 notes.add('supporting not read $s');
               } else {
                 seeAll(j);
+                noteOwn(s, j);
               }
             }
           }
@@ -513,6 +593,7 @@ Future<void> main(List<String> args) async {
               final j = _readJson('$dir/$source');
               if (j != null) {
                 seeAll(j);
+                noteOwn(source, j);
                 sd = JsonNode.resource(j);
               } else {
                 sd = await cache.getStructureDefinition(source);
@@ -522,6 +603,43 @@ Future<void> main(List<String> args) async {
               await skip('profile', 'profile not found $source');
             } else {
               await step('profile', sd, p['java']);
+            }
+          }
+          if (dumpDir != null && noSnapshot.isNotEmpty) {
+            final withSnapshots = SnapshotResourceCache.over(
+              cache,
+              _models[version]!,
+            );
+            final safe = name.replaceAll(RegExp('[^A-Za-z0-9._-]'), '_');
+            for (final url in noSnapshot) {
+              final sd = await withSnapshots.getStructureDefinition(url);
+              final held = await cache.getStructureDefinition(url);
+              final problem =
+                  held == null ? null : withSnapshots.problemWith(held);
+              final tail = url
+                  .split('/')
+                  .last
+                  .replaceAll(
+                    RegExp('[^A-Za-z0-9._-]'),
+                    '_',
+                  );
+              final file = '${_releaseOf[version]}.$safe.$tail.json';
+              File('$dumpDir/$file').writeAsStringSync(
+                sd == null
+                    ? '{}'
+                    : jsonEncode(_models[version]!.pathBinding.jsonOf(sd)),
+              );
+              dumpIndex!.writeln(
+                [
+                  file,
+                  version,
+                  url,
+                  ownPackages.join(','),
+                  ownFiles.join(','),
+                  _flat(problem ?? ''),
+                ].join('\t'),
+              );
+              await dumpIndex.flush();
             }
           }
           if (test.containsKey('matchetype')) {
@@ -535,4 +653,5 @@ Future<void> main(List<String> args) async {
     }
   }
   await out.close();
+  await dumpIndex?.close();
 }

@@ -34,6 +34,7 @@ class Definitions {
     this.url, {
     Map<String, ElementNode>? byId,
     List<ElementNode>? ordered,
+    this.hasSnapshot = true,
   }) : byId = byId ?? const {} {
     for (final element in elements.values) {
       final path = element.path;
@@ -77,8 +78,14 @@ class Definitions {
             id: e,
       },
       ordered: all,
+      hasSnapshot: snapshot.isNotEmpty,
     );
   }
+
+  /// Whether the elements are a snapshot's. A StructureDefinition with
+  /// none (its generation failed) gives its differential's, which HL7
+  /// never validates against: Validation_VAL_Profile_NoSnapshot.
+  final bool hasSnapshot;
 
   /// The elements, by path (the unsliced element where a path is sliced).
   final Map<String, ElementNode> elements;
@@ -209,6 +216,18 @@ class _Walker {
         .._parentOf = _parentOf
         .._elementOf = _elementOf;
 
+  /// HL7's Validation_VAL_Profile_NoSnapshot (Messages.properties,
+  /// hapifhir/org.hl7.fhir.core master, read 2026-12-09), where HL7's
+  /// InstanceValidator checks a profile has a snapshot before validating
+  /// against it (the resource's profiles, and the profiles on an element's
+  /// type).
+  void _noSnapshot(Node node, String? url) => results.addResult(
+    node,
+    'StructureDefinition $url has no snapshot - validation is against the '
+    'snapshot, so it must be provided',
+    Severity.error,
+  );
+
   Future<Definitions?> definitionsOf(String code) =>
       definitionsAt(typeCodeCanonical(code));
 
@@ -258,8 +277,15 @@ class _Walker {
       }
       return;
     }
-    await object(node, definitions, type, isResource: true);
-    await rootConstraints(node, definitions, type);
+    // HL7's start(): startInner reports a definition with no snapshot and
+    // validates nothing against it; the resource's profiles are still
+    // checked
+    if (definitions.hasSnapshot) {
+      await object(node, definitions, type, isResource: true);
+      await rootConstraints(node, definitions, type);
+    } else {
+      _noSnapshot(node, definitions.url);
+    }
     await _declaredProfiles(node, definitions);
   }
 
@@ -306,6 +332,11 @@ class _Walker {
           'not be found',
           Severity.warning,
         );
+        continue;
+      }
+      if (!claimed.hasSnapshot) {
+        // startInner reports it at the resource, with the versioned url
+        _noSnapshot(node, claimed.url);
         continue;
       }
       final root = rootOf(claimed);
@@ -1215,7 +1246,7 @@ class _Walker {
           // against it, then the children the profile spells out.
           final profiles = _typeProfiles(element, type);
           if (profiles.isNotEmpty) {
-            await _againstTypeProfiles(item, profiles, definitions.url);
+            await _againstTypeProfiles(owner, item, profiles, definitions.url);
           } else {
             final typeDefinitions = await definitionsOf(type);
             if (typeDefinitions != null) {
@@ -1245,7 +1276,7 @@ class _Walker {
         final typeDefinitions =
             profiles.isNotEmpty ? null : own ?? await definitionsOf(type);
         if (profiles.isNotEmpty) {
-          await _againstTypeProfiles(item, profiles, definitions.url);
+          await _againstTypeProfiles(owner, item, profiles, definitions.url);
         } else if (typeDefinitions == null) {
           if (_does(InstanceCheck.structure)) {
             _error(
@@ -1294,6 +1325,7 @@ class _Walker {
   /// its type: one, as its own definitions (Validation_VAL_Unknown_Profile
   /// when it cannot be found); several, [_againstProfiles].
   Future<void> _againstTypeProfiles(
+    ObjectNode owner,
     ObjectNode item,
     List<String> profiles,
     String? url,
@@ -1310,6 +1342,20 @@ class _Walker {
       if (_does(InstanceCheck.structure)) {
         // Validation_VAL_Unknown_Profile.
         _error(item, 'Unknown profile ${profiles.single}', url);
+      }
+      return;
+    }
+    if (!profile.hasSnapshot) {
+      // HL7's SNAPSHOT_IS_EMPTY (Messages.properties), at the element
+      // that holds the value (InstanceValidator checkChildByDefinition
+      // reports it on stack, not the value's localStack)
+      if (_does(InstanceCheck.structure)) {
+        results.addResult(
+          owner,
+          "The snapshot for the profile '${profile.url}' is empty. This is "
+          'usually due to a processing error logged elsewhere',
+          Severity.error,
+        );
       }
       return;
     }
@@ -1334,6 +1380,10 @@ class _Walker {
       if (definitions == null || first == null) {
         // Validation_VAL_Unknown_Profile.
         _error(item, 'Unknown profile $profile', url);
+        continue;
+      }
+      if (!definitions.hasSnapshot) {
+        _noSnapshot(item, profile);
         continue;
       }
       final scratch = ValidationResults();

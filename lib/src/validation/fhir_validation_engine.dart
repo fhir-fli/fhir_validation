@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart' show typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
 import 'package:http/http.dart';
 
 /// A modular FHIR Validator over one version's [ValidationModel].
@@ -86,7 +87,13 @@ class FhirValidationEngine {
   }) async {
     final type = structureToValidate['resourceType'] as String?;
     final results = ValidationResults();
-    final cache = resourceCache ?? CanonicalResourceCache(client: client);
+    // Every StructureDefinition is read with its snapshot: one held as a
+    // differential only gets one generated, as HL7's validator does
+    // (snapshot_cache.dart).
+    final cache = SnapshotResourceCache.over(
+      resourceCache ?? CanonicalResourceCache(client: client),
+      model,
+    );
 
     if (type == null) {
       return results
@@ -95,11 +102,12 @@ class FhirValidationEngine {
 
     // Fetch or use provided StructureDefinition, at the canonical the
     // resource type names (typeCodeCanonical has the spec rule).
-    structureDefinition ??= await cache.getStructureDefinition(
-      typeCodeCanonical(type),
-    );
+    final sd =
+        structureDefinition == null
+            ? await cache.getStructureDefinition(typeCodeCanonical(type))
+            : await cache.withSnapshot(structureDefinition);
 
-    if (structureDefinition == null) {
+    if (sd == null) {
       return results..addResult(
         null,
         'No StructureDefinition found for resourceType: $type',
@@ -110,7 +118,7 @@ class FhirValidationEngine {
     // Begin validation
     return _evaluateResource(
       source: source ?? jsonEncode(structureToValidate),
-      structureDefinition: structureDefinition,
+      structureDefinition: sd,
       type: type,
       resourceCache: cache,
     );
