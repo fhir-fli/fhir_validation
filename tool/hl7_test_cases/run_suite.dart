@@ -87,6 +87,7 @@ const _releaseOf = {'4.0': 'R4', '4.3': 'R4B', '5.0': 'R5'};
 const _handled = {
   'name',
   'file',
+  'package-map',
   'java',
   'description',
   'explanation',
@@ -240,15 +241,29 @@ final Map<
 _read = {};
 
 /// Loads [idAndVersion] and its dependencies (not the core) into [cache].
-/// Returns the ones that could not be had.
+/// Returns the ones that could not be had. A dependency named in the
+/// test's [packageMap] ("package-map": id#version -> a .tgz in the suite)
+/// is read from that file, as HL7's test runner reads it
+/// (ValidationTests.fetchByPackage).
 Future<List<String>> _loadPackage(
   String idAndVersion,
   String validatorDir,
-  void Function(Map<String, dynamic>) see, [
+  void Function(Map<String, dynamic>) see, {
+  Map<String, String> packageMap = const {},
   Set<String>? done,
-]) async {
+}) async {
   final seen = done ?? <String>{};
   if (!seen.add(idAndVersion)) return const [];
+  final mapped = packageMap[idAndVersion];
+  if (mapped != null && mapped != idAndVersion) {
+    return _loadPackage(
+      mapped,
+      validatorDir,
+      see,
+      packageMap: packageMap,
+      done: seen,
+    );
+  }
   final read =
       _read[idAndVersion] ??= await () async {
         final dir = await _package(idAndVersion, validatorDir);
@@ -273,7 +288,13 @@ Future<List<String>> _loadPackage(
   read.canonicals.forEach(see);
   return [
     for (final d in read.dependencies)
-      ...await _loadPackage(d, validatorDir, see, seen),
+      ...await _loadPackage(
+        d,
+        validatorDir,
+        see,
+        packageMap: packageMap,
+        done: seen,
+      ),
   ];
 }
 
@@ -461,7 +482,18 @@ Future<void> main(List<String> argv) async {
                 in (from['packages'] as List<dynamic>? ?? const [])
                     .cast<String>()) {
               ownPackages.add(p);
-              final missing = await _loadPackage(p, dir, seeAll);
+              final missing = await _loadPackage(
+                p,
+                dir,
+                seeAll,
+                packageMap: {
+                  for (final MapEntry(:key, :value)
+                      in (test['package-map'] as Map<String, dynamic>? ??
+                              const {})
+                          .entries)
+                    key: value as String,
+                },
+              );
               notes.addAll([for (final m in missing) 'package missing $m']);
             }
             for (final s

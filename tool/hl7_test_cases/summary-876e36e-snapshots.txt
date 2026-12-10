@@ -24,7 +24,7 @@ run: 1003; threw: 0
   not run: format jwt: 1
 
      version   run  agree  missed falseflag  agree%
-         4.0   685    486     177        22   70.9%
+         4.0   685    490     173        22   71.5%
          4.3     9      4       3         2   44.4%
          5.0   309    218      80        11   70.6%
 
@@ -39,7 +39,7 @@ run: 1003; threw: 0
        json5     8      6       0         2   75.0%
   matchetype    41     37       0         4   90.2%
      measure    27     21       6         0   77.8%
-package-versioning    12      8       4         0   66.7%
+package-versioning    12     12       0         0  100.0%
      profile   215    151      55         9   70.2%
 questionnaire   101     34      67         0   33.7%
   references    26     19       5         2   73.1%
@@ -54,6 +54,6 @@ tx-knowledge    95     94       1         0   98.9%
        xhtml    19     15       4         0   78.9%
         xver    13      9       0         4   69.2%
 
-HL7 invalid: 440; we also call invalid: 180
+HL7 invalid: 440; we also call invalid: 184
   missed where every HL7 error came from a terminology server: 21
 HL7 valid: 563; we also call valid: 528

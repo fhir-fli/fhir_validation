@@ -34,6 +34,7 @@ class Definitions {
     this.url, {
     Map<String, ElementNode>? byId,
     List<ElementNode>? ordered,
+    this.hasSnapshot = true,
   }) : byId = byId ?? const {} {
     for (final element in elements.values) {
       final path = element.path;
@@ -77,8 +78,14 @@ class Definitions {
             id: e,
       },
       ordered: all,
+      hasSnapshot: snapshot.isNotEmpty,
     );
   }
+
+  /// Whether the elements are a snapshot's. A StructureDefinition with
+  /// none (its generation failed) gives its differential's, which HL7
+  /// never validates against: Validation_VAL_Profile_NoSnapshot.
+  final bool hasSnapshot;
 
   /// The elements, by path (the unsliced element where a path is sliced).
   final Map<String, ElementNode> elements;
@@ -209,6 +216,18 @@ class _Walker {
         .._parentOf = _parentOf
         .._elementOf = _elementOf;
 
+  /// HL7's Validation_VAL_Profile_NoSnapshot (Messages.properties,
+  /// hapifhir/org.hl7.fhir.core master, read 2026-12-09), where HL7's
+  /// InstanceValidator checks a profile has a snapshot before validating
+  /// against it (the resource's profiles, and the profiles on an element's
+  /// type).
+  void _noSnapshot(Node node, String? url) => results.addResult(
+    node,
+    'StructureDefinition $url has no snapshot - validation is against the '
+    'snapshot, so it must be provided',
+    Severity.error,
+  );
+
   Future<Definitions?> definitionsOf(String code) =>
       definitionsAt(typeCodeCanonical(code));
 
@@ -256,6 +275,10 @@ class _Walker {
           null,
         );
       }
+      return;
+    }
+    if (!definitions.hasSnapshot) {
+      _noSnapshot(node, definitions.url);
       return;
     }
     await object(node, definitions, type, isResource: true);
@@ -306,6 +329,10 @@ class _Walker {
           'not be found',
           Severity.warning,
         );
+        continue;
+      }
+      if (!claimed.hasSnapshot) {
+        _noSnapshot(item, url);
         continue;
       }
       final root = rootOf(claimed);
@@ -1313,6 +1340,10 @@ class _Walker {
       }
       return;
     }
+    if (!profile.hasSnapshot) {
+      if (_does(InstanceCheck.structure)) _noSnapshot(item, profiles.single);
+      return;
+    }
     await object(item, profile, idOf(first));
     await rootConstraints(item, profile, idOf(first));
   }
@@ -1334,6 +1365,10 @@ class _Walker {
       if (definitions == null || first == null) {
         // Validation_VAL_Unknown_Profile.
         _error(item, 'Unknown profile $profile', url);
+        continue;
+      }
+      if (!definitions.hasSnapshot) {
+        _noSnapshot(item, profile);
         continue;
       }
       final scratch = ValidationResults();

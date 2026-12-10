@@ -9,6 +9,8 @@ import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
 import 'package:fhir_validation/src/snapshot/structure_definition_hacker.dart';
 import 'package:test/test.dart';
 
+import 'support/test_model.dart';
+
 /// The validator validates against a StructureDefinition's snapshot, and
 /// generates one for a definition held without one, as HL7's validator
 /// does (SimpleWorkerContext.fetchResource generates the snapshot of a
@@ -211,6 +213,101 @@ void main() {
         resourceCache: cacheWith({'resprate'}),
       );
       expect(errors(r), contains(contains('vs-2')));
+    });
+
+    /// The fixtures without vitalsigns, resprate's base, and with
+    /// resprate held without its snapshot.
+    CanonicalResourceCache withoutBase() {
+      final cache = CanonicalResourceCache();
+      for (final f
+          in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
+        final json =
+            fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+        if (json['id'] == 'vitalsigns') continue;
+        if (json['id'] == 'resprate') json.remove('snapshot');
+        cache.see(JsonNode.resource(json));
+      }
+      return cache;
+    }
+
+    test('whose generation fails is reported as HL7 reports it', () async {
+      // Validation_VAL_Profile_NoSnapshot (HL7 Messages.properties): HL7
+      // never validates against a differential
+      final r = await engine.validateFhirMap(
+        structureToValidate: observation(),
+        resourceCache: withoutBase(),
+      );
+      expect(errors(r), [
+        'Observation.meta.profile[0]: StructureDefinition $url has no '
+            'snapshot - validation is against the snapshot, so it must be '
+            'provided',
+      ]);
+    });
+
+    test('whose generation failed is tried again when fetched again', () async {
+      final inner = withoutBase();
+      final cache = SnapshotResourceCache.over(inner, r4Validation);
+      final before = (await cache.getStructureDefinition(url))!;
+      expect(before.getChildByName('snapshot'), isNull);
+      expect(cache.problemWith(before), contains('vitalsigns'));
+      inner.see(JsonNode.resource(fixture('vitalsigns')));
+      final after = (await cache.getStructureDefinition(url))!;
+      expect(after.getChildByName('snapshot'), isNotNull);
+    });
+
+    test(
+      'validated twice at once over one cache, validates the same',
+      () async {
+        final published = await engine.validateFhirMap(
+          structureToValidate: observation(withValue: false),
+          resourceCache: cacheWith({}),
+        );
+        final shared = cacheWith({'resprate'});
+        final both = await Future.wait([
+          for (var i = 0; i < 2; i++)
+            engine.validateFhirMap(
+              structureToValidate: observation(withValue: false),
+              resourceCache: shared,
+            ),
+        ]);
+        for (final r in both) {
+          expect(errors(r), errors(published));
+        }
+      },
+    );
+
+    test(
+      'for a model with no FHIRPath binding, is reported, not thrown',
+      () async {
+        // the test model's pathBinding throws UnimplementedError; generation
+        // failing is HL7's logged failure, and the profile has no snapshot
+        final r = await const FhirValidationEngine(TestModel()).validateFhirMap(
+          structureToValidate: {'resourceType': 'Patient'},
+          resourceCache: CanonicalResourceCache(),
+          structureDefinition: JsonNode.resource({
+            'resourceType': 'StructureDefinition',
+            'url': 'http://example.org/StructureDefinition/active-patient',
+            'kind': 'resource',
+            'type': 'Patient',
+            'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Patient',
+            'derivation': 'constraint',
+            'differential': {
+              'element': [
+                {'id': 'Patient.active', 'path': 'Patient.active', 'min': 1},
+              ],
+            },
+          }),
+        );
+        expect(errors(r), [contains('has no snapshot')]);
+      },
+    );
+
+    test('one cache read by two models is completed for each', () {
+      final inner = cacheWith({'resprate'});
+      expect(
+        SnapshotResourceCache.over(inner, const TestModel()),
+        isNot(same(SnapshotResourceCache.over(inner, r4Validation))),
+      );
     });
 
     test('given as the profile to validate against', () async {

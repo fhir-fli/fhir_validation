@@ -22,13 +22,18 @@ import 'package:fhir_validation/src/validation_model.dart';
 ///
 /// Generation reads and writes copies: the resources in [inner] are never
 /// changed. A definition whose snapshot cannot be generated comes back as
-/// [inner] holds it.
+/// [inner] holds it, and is tried again the next time it is fetched (HL7
+/// marks a definition's snapshot generated only when generation got that
+/// far, ContextUtilities.generateSnapshot); [problemWith] says why.
+/// Generation runs one definition at a time, as HL7's does: definitions
+/// fetched together wait for each other.
 class SnapshotResourceCache extends ResourceCache {
   SnapshotResourceCache._(this.inner, this._context)
     : super(client: inner.client);
 
   /// The cache over [inner] for [model]'s FHIR version: the same one
-  /// each time for the same [inner], so a snapshot is generated once.
+  /// each time for the same [inner] and [model], so a snapshot is
+  /// generated once. The first call's [binaryForKey] is the one kept.
   /// [binaryForKey] reads a file of a loaded package's `other` folder
   /// (HL7's getBinaryForKey); the cross-version extension definitions
   /// (`xver-paths-<version>.json`, package hl7.fhir.xver-extensions) are
@@ -38,14 +43,19 @@ class SnapshotResourceCache extends ResourceCache {
     ValidationModel<FhirNode> model, {
     String? Function(String key)? binaryForKey,
   }) {
-    if (inner is SnapshotResourceCache) return inner;
-    return _made[inner] ??= SnapshotResourceCache._(
+    if (inner is SnapshotResourceCache &&
+        identical(inner._context._model, model)) {
+      return inner;
+    }
+    final byModel = _made[inner] ??= {};
+    return byModel[model] ??= SnapshotResourceCache._(
       inner,
       _CacheContext(inner, model, binaryForKey),
     );
   }
 
-  static final Expando<SnapshotResourceCache> _made = Expando();
+  static final Expando<Map<ValidationModel<FhirNode>, SnapshotResourceCache>>
+  _made = Expando();
 
   /// The cache the resources are read from.
   final ResourceCache inner;
@@ -55,12 +65,18 @@ class SnapshotResourceCache extends ResourceCache {
   /// The node [inner] gave -> the same definition with its snapshot.
   final Expando<FhirNode> _withSnapshot = Expando();
 
+  /// The node [inner] gave -> its generation, while it runs.
+  final Expando<Future<FhirNode>> _pending = Expando();
+
+  /// The node [inner] gave -> why generation could not start.
+  final Expando<String> _failed = Expando();
+
   /// Why generation failed, for a definition [inner] gave, or null (HL7
   /// logs it and goes on: a snapshot made before the failure is still
   /// used, as HL7's is).
   String? problemWith(FhirNode node) {
     final json = _context._json[node];
-    return json == null ? null : snapshotProblem[json];
+    return _failed[node] ?? (json == null ? null : snapshotProblem[json]);
   }
 
   /// [node], or, when it is a StructureDefinition with no snapshot, the
@@ -72,12 +88,35 @@ class SnapshotResourceCache extends ResourceCache {
     }
     final made = _withSnapshot[node];
     if (made != null) return made;
-    await _context._readVersion();
-    final json = _context.jsonOf(node);
-    // the context's generation (BaseWorkerContext.generateSnapshot): a
-    // failure is passed over, as HL7 logs and passes over it
-    await ProfileUtilities(_context, []).ensureSnapshot(json);
-    final result = hasSnapshot(json) ? JsonNode.resource(json) : node;
+    final pending = _pending[node];
+    if (pending != null) return pending;
+    final generation = _context.serially(() => _generate(node));
+    _pending[node] = generation;
+    try {
+      return await generation;
+    } finally {
+      _pending[node] = null;
+    }
+  }
+
+  Future<FhirNode> _generate(FhirNode node) async {
+    final Json json;
+    try {
+      await _context._readVersion();
+      json = _context.jsonOf(node);
+      // the context's generation (BaseWorkerContext.generateSnapshot): a
+      // failure is passed over, as HL7 logs and passes over it
+      await ProfileUtilities(_context, []).ensureSnapshot(json);
+    } on Object catch (e) {
+      // Anything going wrong, an Error too (a model with no FHIRPath
+      // binding throws UnimplementedError when generation reads it), is
+      // HL7's logged failure: validation goes on with the definition as
+      // held.
+      _failed[node] = '$e';
+      return node;
+    }
+    if (!hasSnapshot(json)) return node;
+    final result = JsonNode.resource(json);
     _withSnapshot[node] = result;
     return result;
   }
@@ -121,6 +160,17 @@ class _CacheContext extends SnapshotContext {
   _CacheContext(this.cache, this._model, this._binaryForKey);
 
   final ResourceCache cache;
+
+  Future<void> _last = Future<void>.value();
+
+  /// Runs [task] after every task given before it has finished: HL7's
+  /// context generates one snapshot at a time, and a definition two
+  /// generations reach (a shared base) is one map here.
+  Future<T> serially<T>(Future<T> Function() task) {
+    final run = _last.then((_) => task());
+    _last = run.then((_) {}, onError: (_) {});
+    return run;
+  }
 
   // read only when a snapshot is generated: a model made for checks that
   // need no FHIRPath has no binding
