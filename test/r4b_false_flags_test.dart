@@ -407,13 +407,19 @@ void main() {
     // HL7's InstanceValidator.checkExtension with default settings: the
     // urls of its own build (BuildExtensions) pass without a word, as do
     // nema.org and HL7's tools extensions; anything else is an error.
-    Future<List<String>> all(String url) async {
-      final r = await validate({
-        'resourceType': 'Patient',
-        'extension': [
-          {'url': url, 'valueString': 'x'},
-        ],
-      });
+    Future<List<String>> all(
+      String url, {
+      FhirValidationEngine using = engine,
+    }) async {
+      final r = await using.validateFhirMap(
+        structureToValidate: {
+          'resourceType': 'Patient',
+          'extension': [
+            {'url': url, 'valueString': 'x'},
+          ],
+        },
+        resourceCache: cache,
+      );
       // Only what is said of the extension: dom-6 warns of the narrative.
       return [
         for (final level in const ['error', 'warning', 'information'])
@@ -436,6 +442,29 @@ void main() {
     test('an example.org url is an error', () async {
       expect(
         await all('http://example.org/fhir/StructureDefinition/x'),
+        contains(contains('could not be found so is not allowed here')),
+      );
+    });
+    // HL7's allowExamples (InstanceValidator.allowUnknownExtension): on, a
+    // url containing example.org or acme.com is let through; any other
+    // still is not.
+    const examples = FhirValidationEngine(r4Validation, allowExamples: true);
+    test('allowing examples, example.org and acme.com are accepted', () async {
+      expect(
+        await all(
+          'http://example.org/fhir/StructureDefinition/x',
+          using: examples,
+        ),
+        isEmpty,
+      );
+      expect(
+        await all('http://acme.com/StructureDefinition/x', using: examples),
+        isEmpty,
+      );
+    });
+    test('allowing examples, another url is still an error', () async {
+      expect(
+        await all('http://other.test/StructureDefinition/x', using: examples),
         contains(contains('could not be found so is not allowed here')),
       );
     });
