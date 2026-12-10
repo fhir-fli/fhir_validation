@@ -1,0 +1,47 @@
+steps in the run: 1473
+run: 1017; threw: 0
+  not run: format xml: 325
+  not run: FHIR 3.0: 47
+  not run: matchetype step: 39
+  not run: logical-model step: 21
+  not run: use-test false: 17
+  not run: format txt: 2
+  not run: format fml: 2
+  not run: format ndjson: 1
+  not run: FHIR 1.4: 1
+  not run: format jwt: 1
+
+     version   run  agree  missed falseflag  agree%
+         4.0   696    501     174        21   72.0%
+         4.3     9      6       3         0   66.7%
+         5.0   312    220      82        10   70.5%
+
+       suite   run  agree  missed falseflag  agree%
+         api    11      5       6         0   45.5%
+      bundle    28     13      15         0   46.4%
+        dsig    21     18       2         1   85.7%
+  extensions    25     21       2         2   84.0%
+         fmt    22     20       2         0   90.9%
+     general   151    124      25         2   82.1%
+  invariants    11      8       1         2   72.7%
+       json5     8      6       0         2   75.0%
+  matchetype    41     39       0         2   95.1%
+     measure    27     21       6         0   77.8%
+package-versioning    12     12       0         0  100.0%
+     profile   229    159      56        14   69.4%
+questionnaire   101     34      67         0   33.7%
+  references    26     19       5         2   73.1%
+     scoring     1      1       0         0  100.0%
+          sd    36     17      19         0   47.2%
+    security     4      3       1         0   75.0%
+         shc     9      7       2         0   77.8%
+          tx   118     76      42         0   64.4%
+ tx-advanced     5      2       3         0   40.0%
+tx-knowledge    95     94       1         0   98.9%
+          v2     4      4       0         0  100.0%
+       xhtml    19     15       4         0   78.9%
+        xver    13      9       0         4   69.2%
+
+HL7 invalid: 445; we also call invalid: 186
+  missed where every HL7 error came from a terminology server: 21
+HL7 valid: 572; we also call valid: 541

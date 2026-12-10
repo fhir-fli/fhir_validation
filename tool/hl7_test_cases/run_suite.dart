@@ -3,7 +3,11 @@
 // validation step, as it goes.
 //
 //   dart run tool/hl7_test_cases/run_suite.dart <validator dir> <out.tsv>
-//       [test name pattern] [--snapshots=<dir>]
+//       [test name pattern] [--snapshots=<dir>] [--converted=<dir>]
+//
+// --converted=<dir>: where convert_xml.py put the JSON of the XML files
+// tests load as definitions, <dir>/<FHIR version>/<file>.json. Without
+// it an XML supporting or profile file is not read.
 //
 // --snapshots=<dir>: each StructureDefinition a test's own files give
 // without a snapshot is written to <dir> as the validator read it, its
@@ -21,7 +25,9 @@
 // run-876e36e.tsv, counts in summary-876e36e.txt (summarize.py). With
 // it (2026-12-09): run-876e36e-snapshots.tsv, summary-876e36e-snapshots.txt,
 // and each generated snapshot against HL7's validator 7.0.10 in
-// snapshots-876e36e-vs-hl7-7.0.10.tsv (snapshot_crosscheck.sh).
+// snapshots-876e36e-vs-hl7-7.0.10.tsv (snapshot_crosscheck.sh). With
+// "examples", "supporting5" and the XML files read (2026-12-10, run with
+// --converted): run-876e36e-converted.tsv, summary-876e36e-converted.txt.
 //
 // What the suite asks (its readme.md): "the validators should agree about
 // what is and isn't valid"; messages and counts may differ. So each line
@@ -83,6 +89,10 @@ final Map<String, ValidationModel<FhirNode>> _models = {
 
 const _releaseOf = {'4.0': 'R4', '4.3': 'R4B', '5.0': 'R5'};
 
+/// The FHIR version HL7 reads a test's files in, as convert_xml.py names
+/// its folders.
+const _fhirVersions = {'4.0': '4.0.1', '4.3': '4.3.0', '5.0': '5.0.0'};
+
 /// Test properties this runner acts on; any other is listed on the line.
 const _handled = {
   'name',
@@ -99,6 +109,8 @@ const _handled = {
   'firely-sdk-wip',
   'brianpos',
   'supporting',
+  'supporting5',
+  'examples',
   'profiles',
   'packages',
   'profile',
@@ -298,9 +310,19 @@ Future<List<String>> _loadPackage(
   ];
 }
 
-/// A test's supporting or profile file, read as JSON; null for another
-/// format.
-Map<String, dynamic>? _readJson(String path) {
+/// A test's supporting or profile file, read as JSON; an XML one from
+/// its JSON in [converted] for [fhirVersion] (convert_xml.py), null when
+/// that is not there or for another format.
+Map<String, dynamic>? _readJson(
+  String dir,
+  String name,
+  String fhirVersion,
+  String? converted,
+) {
+  final path =
+      name.endsWith('.xml') && converted != null
+          ? '$converted/$fhirVersion/$name.json'
+          : '$dir/$name';
   if (!path.endsWith('.json')) return null;
   final f = File(path);
   if (!f.existsSync()) return null;
@@ -351,19 +373,22 @@ bool _isError(String severity) => severity == 'error' || severity == 'fatal';
 
 Future<void> main(List<String> argv) async {
   const dumpFlag = '--snapshots=';
-  final dumpDir =
+  const convertedFlag = '--converted=';
+  String? flag(String name) =>
       argv
-          .where((a) => a.startsWith(dumpFlag))
-          .map((a) => a.substring(dumpFlag.length))
+          .where((a) => a.startsWith(name))
+          .map((a) => a.substring(name.length))
           .firstOrNull;
+  final dumpDir = flag(dumpFlag);
+  final converted = flag(convertedFlag);
   final args = [
     for (final a in argv)
-      if (!a.startsWith(dumpFlag)) a,
+      if (!a.startsWith(dumpFlag) && !a.startsWith(convertedFlag)) a,
   ];
   if (args.length < 2 || args.length > 3) {
     stderr.writeln(
       'usage: run_suite <validator dir> <out.tsv> [name pattern] '
-      '[--snapshots=<dir>]',
+      '[--snapshots=<dir>] [--converted=<dir>]',
     );
     exit(64);
   }
@@ -477,7 +502,13 @@ Future<void> main(List<String> argv) async {
             }
           }
 
-          Future<void> load(Map<String, dynamic> from) async {
+          // A test reads supporting, supporting5, profiles and packages;
+          // its profile step only supporting and packages
+          // (ValidationTests.java).
+          Future<void> load(
+            Map<String, dynamic> from, {
+            bool profileStep = false,
+          }) async {
             for (final p
                 in (from['packages'] as List<dynamic>? ?? const [])
                     .cast<String>()) {
@@ -496,12 +527,21 @@ Future<void> main(List<String> argv) async {
               );
               notes.addAll([for (final m in missing) 'package missing $m']);
             }
-            for (final s
-                in [
-                  ...(from['supporting'] as List<dynamic>? ?? const []),
+            // HL7 reads "supporting5" files as FHIR 5.0.0, the others in
+            // the test's version (ValidationTests.java).
+            for (final (s, v) in [
+              for (final f in [
+                ...(from['supporting'] as List<dynamic>? ?? const []),
+                if (!profileStep)
                   ...(from['profiles'] as List<dynamic>? ?? const []),
-                ].cast<String>()) {
-              final j = _readJson('$dir/$s');
+              ])
+                (f as String, _fhirVersions[version]!),
+              if (!profileStep)
+                for (final f
+                    in from['supporting5'] as List<dynamic>? ?? const [])
+                  (f as String, '5.0.0'),
+            ]) {
+              final j = _readJson(dir, s, v, converted);
               if (j == null) {
                 notes.add('supporting not read $s');
               } else {
@@ -517,7 +557,12 @@ Future<void> main(List<String> argv) async {
             '$version $name: set up ${clock.elapsedMilliseconds} ms',
           );
           clock.reset();
-          final engine = FhirValidationEngine(_models[version]!);
+          // HL7's runner allows examples unless the test says not
+          // (ValidationTests.java: setAllowExamples).
+          final engine = FhirValidationEngine(
+            _models[version]!,
+            allowExamples: test['examples'] as bool? ?? true,
+          );
           final release = _releaseOf[version]!;
 
           Future<void> step(
@@ -586,11 +631,16 @@ Future<void> main(List<String> argv) async {
 
           await step('base', null, test['java']);
           if (test['profile'] case final Map<String, dynamic> p) {
-            await load(p);
+            await load(p, profileStep: true);
             final source = p['source'] as String?;
             FhirNode? sd;
             if (source != null) {
-              final j = _readJson('$dir/$source');
+              final j = _readJson(
+                dir,
+                source,
+                _fhirVersions[version]!,
+                converted,
+              );
               if (j != null) {
                 seeAll(j);
                 noteOwn(source, j);

@@ -9,10 +9,20 @@ import 'package:http/http.dart';
 /// A modular FHIR Validator over one version's [ValidationModel].
 class FhirValidationEngine {
   /// Creates the validator over [model].
-  const FhirValidationEngine(this.model);
+  const FhirValidationEngine(this.model, {this.allowExamples = false});
 
   /// The version whose rules and definitions this validator applies.
   final ValidationModel<FhirNode> model;
+
+  /// Whether example urls are let through unresolved, as HL7's validator
+  /// setting allowExamples (ValidatorSettings; hapifhir/org.hl7.fhir.core
+  /// InstanceValidator): an extension whose definition is not found is
+  /// accepted when its url contains example.org or acme.com. HL7 also
+  /// consults it when resolving references, canonicals and code systems,
+  /// checks this validator does not make. Off by default,
+  /// as in HL7's validator; HL7's own test runner turns it on unless a test
+  /// says `"examples": false` (ValidationTests.java).
+  final bool allowExamples;
 
   /// Validate a FHIR resource from a JSON string
   Future<ValidationResults> validateFhirString({
@@ -159,6 +169,7 @@ class FhirValidationEngine {
       results: results,
       checks: InstanceCheck.values.toSet(),
       structureDefinition: structureDefinition,
+      allowExamples: allowExamples,
     );
     return results;
   }

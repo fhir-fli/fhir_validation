@@ -158,16 +158,25 @@ Future<void> walkResource({
   required ValidationResults results,
   required Set<InstanceCheck> checks,
   FhirNode? structureDefinition,
+  bool allowExamples = false,
 }) => _Walker(
   model,
   resourceCache,
   node,
   results,
   checks,
+  allowExamples: allowExamples,
 ).resource(node, structureDefinition: structureDefinition);
 
 class _Walker {
-  _Walker(this.model, this.cache, this.root, this.results, this.checks);
+  _Walker(
+    this.model,
+    this.cache,
+    this.root,
+    this.results,
+    this.checks, {
+    this.allowExamples = false,
+  });
 
   /// The version's model; a walk making only checks that need none (the
   /// cardinality, bindings and extensions checks) is given none.
@@ -176,6 +185,9 @@ class _Walker {
   final ObjectNode root;
   final ValidationResults results;
   final Set<InstanceCheck> checks;
+
+  /// HL7's allowExamples setting (FhirValidationEngine.allowExamples).
+  final bool allowExamples;
 
   final Map<String, Future<Definitions?>> _types = {};
   final Map<String, Future<FhirNode?>> _extensionDefinitions = {};
@@ -1860,15 +1872,18 @@ class _Walker {
   }
 
   /// Whether an extension whose definition is not in the cache is let
-  /// through, as HL7's InstanceValidator.allowUnknownExtension decides with
-  /// its default settings (allowExamples false, no extension domains,
-  /// anyExtensionsAllowed false; hapifhir/org.hl7.fhir.core 89a4df6d):
-  /// nema.org, HL7's tools extensions, and structuredefinition-expression.
-  /// Anything else is "could not be found so is not allowed here", an
-  /// error, example.org included. HL7's validator also loads
-  /// hl7.fhir.uv.extensions.r4 for R4B (ValidationEngine.loadExt), so an
-  /// HL7 extension is unknown only when the cache lacks that package.
+  /// through, as HL7's InstanceValidator.allowUnknownExtension decides
+  /// with no extension domains and anyExtensionsAllowed false
+  /// (hapifhir/org.hl7.fhir.core 89a4df6d): a url containing example.org
+  /// or acme.com when [allowExamples] is on, nema.org, HL7's tools
+  /// extensions, and structuredefinition-expression. Anything else is
+  /// "could not be found so is not allowed here", an error. HL7's
+  /// validator also loads hl7.fhir.uv.extensions.r4 for R4B
+  /// (ValidationEngine.loadExt), so an HL7 extension is unknown only when
+  /// the cache lacks that package.
   bool _allowUnknownExtension(String url) =>
+      (allowExamples &&
+          (url.contains('example.org') || url.contains('acme.com'))) ||
       url.contains('nema.org') ||
       url.startsWith('http://hl7.org/fhir/tools/StructureDefinition/') ||
       url ==
