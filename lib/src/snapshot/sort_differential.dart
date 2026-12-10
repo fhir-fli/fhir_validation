@@ -38,8 +38,8 @@ class _Comparer {
   final String? baseName;
   final Set<String> errors = {};
 
-  int find(String path, bool mandatory) {
-    final op = path;
+  int find(String op, bool mandatory) {
+    var path = op;
     var lc = 0;
     var actual = base + path.substring(prefixLength);
     for (var i = 0; i < snapshot.length; i++) {
@@ -158,10 +158,11 @@ extension SortDifferential on ProfileUtilities {
     List<String> errors,
   ) {
     if (diffList.length != newDiff.length) {
+      final was = diffList.map(edString).join(', ');
+      final now = newDiff.map(edString).join(', ');
       errors.add(
         'The diff list size changed when sorting - was ${diffList.length} is '
-        'now ${newDiff.length} [${diffList.map(edString).join(', ')}]/'
-        '[${newDiff.map(edString).join(', ')}]',
+        'now ${newDiff.length} [$was]/[$now]',
       );
     } else {
       for (var i = 0; i < diffList.length; i++) {
@@ -177,7 +178,8 @@ extension SortDifferential on ProfileUtilities {
     }
   }
 
-  int _processElementsIntoTree(_Holder edh, int i, List<Json> list) {
+  int _processElementsIntoTree(_Holder edh, int start, List<Json> list) {
+    var i = start;
     final prefix = '${edh.self.path}.';
     while (i < list.length && list[i].path.startsWith(prefix)) {
       final p = list[i].path;
@@ -268,7 +270,8 @@ extension SortDifferential on ProfileUtilities {
         if (st[0].profiles.length > 1) {
           throw DefinitionException(
             formatMessage(
-              'UNHANDLED_SITUATION_RESOURCE_IS_PROFILED_TO_MORE_THAN_ONE_OPTION__CANNOT_SORT_PROFILE',
+              'UNHANDLED_SITUATION_RESOURCE_IS_PROFILED_TO_MORE_THAN_ONE_'
+              'OPTION__CANNOT_SORT_PROFILE',
             ),
           );
         }
@@ -368,7 +371,8 @@ extension SortDifferential on ProfileUtilities {
         if (t.workingCode != 'Reference') {
           throw DefinitionException(
             formatMessage(
-              'CANT_HAVE_CHILDREN_ON_AN_ELEMENT_WITH_A_POLYMORPHIC_TYPE__YOU_MUST_SLICE_AND_CONSTRAIN_THE_TYPES_FIRST_SORTELEMENTS_',
+              'CANT_HAVE_CHILDREN_ON_AN_ELEMENT_WITH_A_POLYMORPHIC_TYPE__YOU_'
+              'MUST_SLICE_AND_CONSTRAIN_THE_TYPES_FIRST_SORTELEMENTS_',
               [ed.path, typeCode(et)],
             ),
           );

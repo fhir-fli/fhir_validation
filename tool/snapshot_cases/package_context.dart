@@ -23,11 +23,14 @@ typedef Pkg = ({String id, Set<String>? types, String? webRoot, bool core});
 /// The highest released version of [name] in the package cache (HL7's
 /// pcm.loadPackage with no version takes the current one).
 String latestVersion(String name) {
-  final versions = [
-    for (final d in Directory(packagesDir).listSync())
-      if (d.path.split('/').last.startsWith('$name#')) d.path.split('#').last,
-  ]..removeWhere((v) => v.contains('-'));
-  versions.sort(compareVersions);
+  final versions =
+      [
+          for (final d in Directory(packagesDir).listSync())
+            if (d.path.split('/').last.startsWith('$name#'))
+              d.path.split('#').last,
+        ]
+        ..removeWhere((v) => v.contains('-'))
+        ..sort(compareVersions);
   return versions.last;
 }
 
@@ -138,9 +141,7 @@ class PackageContext extends SnapshotContext {
     if (webRoot != null) _webRoot[r] = webRoot;
     final list = _byUrl.putIfAbsent(url, () => []);
     final v = r['version'];
-    for (final old in list.where((x) => x['version'] == v)) {
-      _unsee(old);
-    }
+    list.where((x) => x['version'] == v).forEach(_unsee);
     list
       ..removeWhere((x) => x['version'] == v)
       ..add(r);
@@ -392,7 +393,7 @@ Json asR5(PackageContext ctx, Json json) {
   final type = json['resourceType'] as String?;
   final sd = type == null ? null : ctx.typeDefinition(type);
   if (sd == null) return json;
-  return _shape(ctx, json, sd, type!) as Json;
+  return _shape(ctx, json, sd, type!)! as Json;
 }
 
 final Expando<Map<String, Json>> _byPath = Expando();
@@ -469,7 +470,12 @@ Object? _shapeChild(
     return _shape(ctx, v, sd, e.path);
   }
   if (code == 'Resource' || code == 'DomainResource') {
-    if (v is List) return [for (final x in v) x is Json ? asR5(ctx, x) : x];
+    if (v is List) {
+      return [
+        for (final x in v)
+          if (x is Json) asR5(ctx, x) else x,
+      ];
+    }
     return v is Json ? asR5(ctx, v) : v;
   }
   final tsd = ctx.typeDefinition(code);

@@ -248,13 +248,12 @@ class TypeProfileRootMerger {
 
   void _mergeBinding(Json element, Json typeBinding) {
     final nb =
-        element['binding'] is Json
-            ? deepCopy(element['binding'] as Json)
-            : <String, dynamic>{};
-    nb
-      ..remove('extension')
-      ..remove('description')
-      ..remove('_description');
+        (element['binding'] is Json
+              ? deepCopy(element['binding'] as Json)
+              : <String, dynamic>{})
+          ..remove('extension')
+          ..remove('description')
+          ..remove('_description');
     for (final ext in extensionsOf(typeBinding)) {
       listFor(nb, 'extension').add(deepCopy(ext));
     }

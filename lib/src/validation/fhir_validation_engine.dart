@@ -102,12 +102,12 @@ class FhirValidationEngine {
 
     // Fetch or use provided StructureDefinition, at the canonical the
     // resource type names (typeCodeCanonical has the spec rule).
-    structureDefinition =
+    final sd =
         structureDefinition == null
             ? await cache.getStructureDefinition(typeCodeCanonical(type))
             : await cache.withSnapshot(structureDefinition);
 
-    if (structureDefinition == null) {
+    if (sd == null) {
       return results..addResult(
         null,
         'No StructureDefinition found for resourceType: $type',
@@ -118,7 +118,7 @@ class FhirValidationEngine {
     // Begin validation
     return _evaluateResource(
       source: source ?? jsonEncode(structureToValidate),
-      structureDefinition: structureDefinition,
+      structureDefinition: sd,
       type: type,
       resourceCache: cache,
     );

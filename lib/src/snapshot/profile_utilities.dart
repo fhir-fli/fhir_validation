@@ -437,6 +437,7 @@ class ProfileUtilities {
   Set<String>? localFileNames;
 
   /// HL7's setDefWebRoot: [v], ending in '/'.
+  // ignore: avoid_setters_without_getters - the root is nullable until set, so a getter can't match this setter's non-null String type; callers (tool/snapshot_cases/published.dart) only write it.
   set defWebRoot(String v) => _defWebRoot = v.endsWith('/') ? v : '$v/';
 
   /// HL7's wantFixDifferentialFirstElementType.
@@ -925,7 +926,8 @@ class ProfileUtilities {
     if (_snapshotStack.contains(derived['url'])) {
       throw DefinitionException(
         formatMessage(
-          'CIRCULAR_SNAPSHOT_REFERENCES_DETECTED_CANNOT_GENERATE_SNAPSHOT_STACK__',
+          'CIRCULAR_SNAPSHOT_REFERENCES_DETECTED_CANNOT_GENERATE_SNAPSHOT_'
+          'STACK__',
           ['[${_snapshotStack.join(', ')}]'],
         ),
       );
@@ -933,11 +935,12 @@ class ProfileUtilities {
     _generatingSnapshot[derived] = true;
     _snapshotStack.add(derived['url'] as String?);
     final oldMappings = mappings;
+    var webRoot = webUrl;
     try {
-      if (webUrl != null && webUrl.isNotEmpty && !webUrl.endsWith('/')) {
-        webUrl = '$webUrl/';
+      if (webRoot != null && webRoot.isNotEmpty && !webRoot.endsWith('/')) {
+        webRoot = '$webRoot/';
       }
-      _defWebRoot ??= webUrl;
+      _defWebRoot ??= webRoot;
       derived['snapshot'] = <String, dynamic>{'element': <dynamic>[]};
       try {
         final derivedDiff = differentialOf(derived);
@@ -948,7 +951,7 @@ class ProfileUtilities {
         );
         _checkDifferentialSliceNames(derivedDiff, derived['url'] as String?);
         await _checkDifferentialBaseType(derived);
-        await _copyInheritedExtensions(base, derived, webUrl);
+        await _copyInheritedExtensions(base, derived, webRoot);
         await _findInheritedObligationProfiles(derived);
         for (final e in differentialOf(derived)) {
           generatedInSnapshot[e] = null;
@@ -978,7 +981,7 @@ class ProfileUtilities {
           base,
           derived,
           url,
-          webUrl,
+          webRoot,
           diff,
           baseSnapshot,
           result,
@@ -1005,7 +1008,7 @@ class ProfileUtilities {
                 );
               } else {
                 final insertionPoint = _findLastChildForParent(e.path, result);
-                final outcome = updateURLs(url, webUrl, deepCopy(e), true);
+                final outcome = updateURLs(url, webRoot, deepCopy(e), true);
                 generatedInSnapshot[e] = outcome;
                 markExtensions(outcome, true, derived);
                 result.insert(insertionPoint, outcome);
@@ -1022,7 +1025,7 @@ class ProfileUtilities {
                     outcome.types.isEmpty ? '' : outcome.types[0].workingCode,
                     outcome.path,
                     url,
-                    webUrl,
+                    webRoot,
                   );
                 }
               }
@@ -1078,8 +1081,8 @@ class ProfileUtilities {
               addMessage(
                 'StructureDefinition.differential.element[$i]',
                 'No match found for ${e.id} in the generated snapshot: check '
-                    'that the path and definitions are legal in the differential '
-                    '(including order)',
+                    'that the path and definitions are legal in the '
+                    'differential (including order)',
                 SnapshotSeverity.error,
               );
             }
@@ -1373,7 +1376,8 @@ class ProfileUtilities {
         final sliceName = key.substring(path.length + 1);
         final parent =
             (sliceName.contains('/')
-                ? reslices['$path:${sliceName.substring(0, sliceName.lastIndexOf('/'))}']
+                ? reslices['$path:'
+                    '${sliceName.substring(0, sliceName.lastIndexOf('/'))}']
                 : null) ??
             slicer;
         parent.countMin =
@@ -1698,7 +1702,7 @@ class ProfileUtilities {
     ExpressionNode expr;
     try {
       expr = fpe.parse(expression);
-    } catch (_) {
+    } on Object {
       fpe.allowUnknownFunctions = false;
       return null;
     }
@@ -1835,7 +1839,8 @@ class ProfileUtilities {
           if (pp.length > 64) {
             throw DefinitionException(
               formatMessage(
-                'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__NAME_PORTION_EXCEEDS_64_CHARS_IN_LENGTH',
+                'ILLEGAL_PATH__IN_DIFFERENTIAL_IN__NAME_PORTION_EXCEEDS_64_'
+                'CHARS_IN_LENGTH',
                 [p, url],
               ),
             );
@@ -2075,7 +2080,8 @@ class ProfileUtilities {
       }
       throw DefinitionException(
         formatMessage(
-          'UNEXPECTED_CONDITION_IN_DIFFERENTIAL_TYPESLICETYPELISTSIZE__10_AND_IMPLICIT_SLICE_NAME_DOES_NOT_CONTAIN_A_VALID_TYPE__AT_',
+          'UNEXPECTED_CONDITION_IN_DIFFERENTIAL_TYPESLICETYPELISTSIZE__10_AND_'
+          'IMPLICIT_SLICE_NAME_DOES_NOT_CONTAIN_A_VALID_TYPE__AT_',
           [t, d.path, d.sliceName],
         ),
       );
@@ -2225,8 +2231,8 @@ class ProfileUtilities {
   void replaceFromContentReference(Json outcome, Json tgt) {
     outcome
       ..remove('contentReference')
-      ..remove('_contentReference');
-    outcome.types = deepCopy(tgt.types);
+      ..remove('_contentReference')
+      ..types = deepCopy(tgt.types);
     for (final inv in listOf(tgt, 'constraint')) {
       if (!_hasConstraint(outcome, inv['key'] as String?)) {
         listFor(outcome, 'constraint').add(deepCopy(inv));
@@ -2487,8 +2493,9 @@ class ProfileUtilities {
         d.path.contains('.')
             ? d.path.substring(d.path.lastIndexOf('.') + 1)
             : d.path;
-    return '.$s'
-        '${d.hasType && d.types[0].hasProfile ? '[${d.types[0].profiles}]' : ''}';
+    final profiles =
+        d.hasType && d.types[0].hasProfile ? '[${d.types[0].profiles}]' : '';
+    return '.$s$profiles';
   }
 
   /// HL7's markDerived marks constraints as derived for rendering only.
@@ -2582,8 +2589,7 @@ class ProfileUtilities {
   ) async {
     Json? sd;
     if (type.hasProfile) sd = await findProfile(type.profiles[0]);
-    sd ??= await fetchTypeDefinition(type.workingCode);
-    return sd;
+    return sd ?? await fetchTypeDefinition(type.workingCode);
   }
 
   /// HL7's getProfileForDataType(String).
@@ -2664,8 +2670,7 @@ class ProfileUtilities {
   void _keepOriginalMarkdown(Json ed, String field, String? original) {
     final now = ed[field];
     if (original != null && original != now) {
-      final m = originalMarkdown[ed] ??= {};
-      m.putIfAbsent(field, () => original);
+      (originalMarkdown[ed] ??= {}).putIfAbsent(field, () => original);
     }
   }
 
@@ -3009,9 +3014,9 @@ class ProfileUtilities {
     List<Json> base, {
     required bool allowSlices,
   }) {
-    end = end < differential.length ? end : differential.length;
-    start = start < 0 ? 0 : start;
-    for (var i = start; i <= end; i++) {
+    final last = end < differential.length ? end : differential.length;
+    final first = start < 0 ? 0 : start;
+    for (var i = first; i <= last; i++) {
       final ed = differential[i];
       final statedPath = ed.path;
       if (!allowSlices && statedPath == path && ed.hasSliceName) {
@@ -3021,11 +3026,11 @@ class ProfileUtilities {
       } else if (path.endsWith('[x]') &&
           statedPath.startsWith(path.substring(0, path.length - 3))) {
         return true;
-      } else if (i != start &&
+      } else if (i != first &&
           !allowSlices &&
           !statedPath.startsWith('$path.')) {
         return false;
-      } else if (i != start && allowSlices && !statedPath.startsWith(path)) {
+      } else if (i != first && allowSlices && !statedPath.startsWith(path)) {
         return false;
       }
     }
@@ -3213,7 +3218,10 @@ class ProfileUtilities {
     if (value is! Map && value is! List) return '$value';
     if (value is List) return '[${value.map(_describeValue).join(', ')}]';
     final m = value as Json;
-    return '{${[for (final e in m.entries) '${e.key}: ${_describeValue(e.value)}'].join(', ')}}';
+    final entries = [
+      for (final e in m.entries) '${e.key}: ${_describeValue(e.value)}',
+    ];
+    return '{${entries.join(', ')}}';
   }
 
   bool _sameValue(Object? v1, Object? v2) => deepEquals(v1, v2);
@@ -3418,7 +3426,8 @@ class ProfileUtilities {
           addMessage(
             '$pn.${source.path}',
             'Element ${base.path}: derived min (${derived.min}) cannot be '
-                'less than the base min (${base.min}) in ${versionedUrl(srcSD)}',
+                'less than the base min (${base.min}) in '
+                '${versionedUrl(srcSD)}',
             SnapshotSeverity.error,
           );
         }
@@ -3961,10 +3970,10 @@ class ProfileUtilities {
           if (ex2['url'] == u) _markExtensionSource(ex2, true, destSD);
         }
       } else if (overridingEdUrls.contains(u)) {
-        final de = extensionByUrl(dest, u)!;
-        de.removeWhere(
-          (k, _) => k.startsWith('value') || k.startsWith('_value'),
-        );
+        final de =
+            extensionByUrl(dest, u)!..removeWhere(
+              (k, _) => k.startsWith('value') || k.startsWith('_value'),
+            );
         for (final e in ext.entries) {
           if (e.key.startsWith('value') || e.key.startsWith('_value')) {
             de[e.key] = deepCopy(e.value);
@@ -4087,12 +4096,15 @@ class ProfileUtilities {
               addMessage(
                 derived.path,
                 formatMessage(
-                  'ERROR_AT__THE_TARGET_PROFILE__IS_NOT__VALID_CONSTRAINT_ON_THE_BASE_',
+                  'ERROR_AT__THE_TARGET_PROFILE__IS_NOT__VALID_CONSTRAINT_ON_'
+                  'THE_BASE_',
                   [
                     purl,
                     derived.path,
                     u,
-                    '[${td.targetProfiles.map((x) => 'CanonicalType[$x]').join(', ')}]',
+                    '[${td.targetProfiles.map(
+                      (x) => 'CanonicalType[$x]',
+                    ).join(', ')}]',
                   ],
                 ),
                 SnapshotSeverity.error,
@@ -4194,7 +4206,8 @@ class ProfileUtilities {
         tr['targetProfile'] = [for (final i in keep) values[i]];
         if (elements != null) {
           final kept = [
-            for (final i in keep) i < elements.length ? elements[i] : null,
+            for (final i in keep)
+              if (i < elements.length) elements[i] else null,
           ];
           if (kept.every((e) => e == null)) {
             tr.remove('_targetProfile');
@@ -4375,9 +4388,12 @@ class ProfileUtilities {
       if (ed.hasSliceName) slices[ed.path] = ed.sliceName!;
       final paths = ed.path.split('.');
       final b = StringBuffer(paths[0]);
-      var s = paths[0];
+      final sb = StringBuffer(paths[0]);
       for (var i = 1; i < paths.length; i++) {
-        s = '$s.${paths[i]}';
+        sb
+          ..write('.')
+          ..write(paths[i]);
+        final s = sb.toString();
         b
           ..write('.')
           ..write(paths[i].replaceAll('_', '-'));

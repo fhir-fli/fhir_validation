@@ -39,11 +39,10 @@ class PathSlicingParams {
   final List<Json> slices = [];
 
   /// Adds every diff match after the first to [slices].
-  PathSlicingParams withDiffs(List<Json> diffMatches) {
+  void withDiffs(List<Json> diffMatches) {
     for (var i = 1; i < diffMatches.length; i++) {
       slices.add(diffMatches[i]);
     }
-    return this;
   }
 }
 
@@ -530,10 +529,10 @@ class ProfilePathProcessor {
               );
             }
             throw DefinitionException(
-              'This situation is not yet handled (constrain slicing to 1..1 and fix '
-              'base slice for inline structure - please report issue to '
-              'grahame@fhir.org along with a test case that reproduces this error '
-              '(@ $currentBasePath | ${currentBase.path})',
+              'This situation is not yet handled (constrain slicing to 1..1 '
+              'and fix base slice for inline structure - please report issue '
+              'to grahame@fhir.org along with a test case that reproduces this '
+              'error (@ $currentBasePath | ${currentBase.path})',
             );
           }
           final dt = await pu.getTypeForElement(
@@ -629,7 +628,7 @@ class ProfilePathProcessor {
         baseLimit: newBaseLimit,
         diffLimit: newDiffLimit,
         profileName: profileName + pu.pathTail(diffMatches, i),
-        slicing: PathSlicingParams(true, slicerElement).withDiffs(diffMatches),
+        slicing: PathSlicingParams(true, slicerElement)..withDiffs(diffMatches),
       ).processPaths(ncursors, slicerElement);
       if (pu.isExtension(currentBase)) {
         await checkNewExtensionSlice(diffMatches[i], diffMatches[i].types);
@@ -841,7 +840,8 @@ class ProfilePathProcessor {
       if (d['type'] != 'type') {
         throw DefinitionException(
           formatMessage(
-            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORTYPE__TYPE',
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORTYPE__'
+            'TYPE',
             [currentBasePath, url],
           ),
         );
@@ -849,7 +849,8 @@ class ProfilePathProcessor {
       if (d['path'] != r'$this') {
         throw DefinitionException(
           formatMessage(
-            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORPATH__THIS',
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORPATH__'
+            'THIS',
             [currentBasePath, url],
           ),
         );
@@ -929,7 +930,8 @@ class ProfilePathProcessor {
         if (diffMatches.length > i + 1) {
           throw DefinitionException(
             formatMessage(
-              'INVALID_SLICING__THERE_IS_MORE_THAN_ONE_TYPE_SLICE_AT__BUT_ONE_OF_THEM__HAS_MIN__1_SO_THE_OTHER_SLICES_CANNOT_EXIST',
+              'INVALID_SLICING__THERE_IS_MORE_THAN_ONE_TYPE_SLICE_AT__BUT_ONE_'
+              'OF_THEM__HAS_MIN__1_SO_THE_OTHER_SLICES_CANNOT_EXIST',
               [diffMatches[i].path, diffMatches[i].sliceName],
             ),
           );
@@ -954,7 +956,7 @@ class ProfilePathProcessor {
         slicing: PathSlicingParams(
           true,
           elementDefinition,
-        ).withDiffs(diffMatches),
+        )..withDiffs(diffMatches),
       ).processPaths(ncursors2, slicerElement);
     }
     if (elementToRemove != null) {
@@ -1140,7 +1142,8 @@ class ProfilePathProcessor {
           if (snapshotOf(firstTypeSd).isEmpty) {
             throw DefinitionException(
               formatMessage(
-                'ATTEMPT_TO_USE_A_SNAPSHOT_ON_PROFILE__AS__BEFORE_IT_IS_GENERATED',
+                'ATTEMPT_TO_USE_A_SNAPSHOT_ON_PROFILE__AS__BEFORE_IT_IS_'
+                'GENERATED',
                 [firstTypeSd['url'], 'Source for first element'],
               ),
             );
@@ -1964,7 +1967,8 @@ class ProfilePathProcessor {
           !pu.orderMatches(dSlice['ordered'], bSlice['ordered'])) {
         throw DefinitionException(
           formatMessage(
-            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___ORDER___',
+            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___ORDER_'
+            '__',
             [
               pu.summarizeSlicing(dSlice),
               pu.summarizeSlicing(bSlice),
@@ -1980,7 +1984,8 @@ class ProfilePathProcessor {
       )) {
         throw DefinitionException(
           formatMessage(
-            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___DISCIMINATOR___',
+            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___'
+            'DISCIMINATOR___',
             [
               pu.summarizeSlicing(dSlice),
               pu.summarizeSlicing(bSlice),
@@ -1997,7 +2002,8 @@ class ProfilePathProcessor {
           )) {
         throw DefinitionException(
           formatMessage(
-            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___RULE___',
+            'SLICING_RULES_ON_DIFFERENTIAL__DO_NOT_MATCH_THOSE_ON_BASE___RULE__'
+            '_',
             [
               pu.summarizeSlicing(dSlice),
               pu.summarizeSlicing(bSlice),
@@ -2076,7 +2082,8 @@ class ProfilePathProcessor {
         if (b.types.length != 1) {
           throw DefinitionException(
             formatMessage(
-              'DIFFERENTIAL_WALKS_INTO____BUT_THE_BASE_DOES_NOT_AND_THERE_IS_NOT_A_SINGLE_FIXED_TYPE_THE_TYPE_IS__THIS_IS_NOT_HANDLED_YET',
+              'DIFFERENTIAL_WALKS_INTO____BUT_THE_BASE_DOES_NOT_AND_THERE_IS_'
+              'NOT_A_SINGLE_FIXED_TYPE_THE_TYPE_IS__THIS_IS_NOT_HANDLED_YET',
               [currentBasePath, edString(d0), b.typeSummary],
             ),
           );
@@ -2255,7 +2262,8 @@ class ProfilePathProcessor {
         !currentBase.path.endsWith('[x]')) {
       throw DefinitionException(
         formatMessage(
-          'THE_BASE_SNAPSHOT_MARKS_A_SLICING_AS_CLOSED_BUT_THE_DIFFERENTIAL_TRIES_TO_EXTEND_IT_IN__AT__',
+          'THE_BASE_SNAPSHOT_MARKS_A_SLICING_AS_CLOSED_BUT_THE_DIFFERENTIAL_'
+          'TRIES_TO_EXTEND_IT_IN__AT__',
           [profileName, path, currentBasePath],
         ),
       );
@@ -2639,7 +2647,7 @@ class ProfilePathProcessor {
   /// HL7's unslicedId.
   String unslicedId(String id) => [
     for (final p in id.split('.'))
-      p.contains(':') ? p.substring(0, p.indexOf(':')) : p,
+      if (p.contains(':')) p.substring(0, p.indexOf(':')) else p,
   ].join('.');
 
   /// HL7's addImpliedTypeSlices: type slices for the types a closed type
@@ -2744,7 +2752,8 @@ class ProfilePathProcessor {
       if (d['type'] != 'type') {
         throw DefinitionException(
           formatMessage(
-            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORTYPE__TYPE',
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORTYPE__'
+            'TYPE',
             [currentBasePath, url],
           ),
         );
@@ -2752,7 +2761,8 @@ class ProfilePathProcessor {
       if (d['path'] != r'$this') {
         throw DefinitionException(
           formatMessage(
-            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORPATH__THIS',
+            'ERROR_AT_PATH__IN__TYPE_SLICING_WITH_SLICINGDISCRIMINATORPATH__'
+            'THIS',
             [currentBasePath, url],
           ),
         );
@@ -2836,7 +2846,8 @@ class ProfilePathProcessor {
         if (diffMatches.length > i + 1) {
           throw DefinitionException(
             formatMessage(
-              'INVALID_SLICING__THERE_IS_MORE_THAN_ONE_TYPE_SLICE_AT__BUT_ONE_OF_THEM__HAS_MIN__1_SO_THE_OTHER_SLICES_CANNOT_EXIST',
+              'INVALID_SLICING__THERE_IS_MORE_THAN_ONE_TYPE_SLICE_AT__BUT_ONE_'
+              'OF_THEM__HAS_MIN__1_SO_THE_OTHER_SLICES_CANNOT_EXIST',
               [diffMatches[i].path, diffMatches[i].sliceName],
             ),
           );

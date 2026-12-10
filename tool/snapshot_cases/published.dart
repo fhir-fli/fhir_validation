@@ -360,7 +360,7 @@ Future<void> main(List<String> args) async {
                 // parameter.code as a Coding
                 r'pin-canonicals"(?:\},\{"url":"value","valueString"|,"value"|'
                 r'\},"value"):'
-                r'"pin-(?!none)',
+                '"pin-(?!none)',
               ).hasMatch(jsonEncode(r)),
         );
     if (pinned) {
@@ -403,9 +403,8 @@ Future<void> main(List<String> args) async {
             if (m.severity == SnapshotSeverity.error) m.message,
         ];
         if (errs.isNotEmpty) {
-          out.writeln(
-            '$pid\t$url\tmessages\t${errs.join(' | ').replaceAll(RegExp(r'\s+'), ' ')}\t',
-          );
+          final joined = errs.join(' | ').replaceAll(RegExp(r'\s+'), ' ');
+          out.writeln('$pid\t$url\tmessages\t$joined\t');
         }
         final dir = Directory('${args[0]}.out/$pid')
           ..createSync(recursive: true);

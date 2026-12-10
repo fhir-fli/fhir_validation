@@ -96,7 +96,7 @@ String _unescape(String s) => s
     .replaceAll('&amp;', '&');
 
 Map<String, String> _attrs(String tag) => {
-  for (final m in RegExp(r'([a-zA-Z-]+)="([^"]*)"').allMatches(tag))
+  for (final m in RegExp('([a-zA-Z-]+)="([^"]*)"').allMatches(tag))
     m.group(1)!: _unescape(m.group(2)!),
 };
 
@@ -283,8 +283,9 @@ Future<void> main(List<String> args) async {
       if (e.existsSync()) t.expected = asR5(ctx, readJson(e.path));
     }
     final inc = t.attrs['include'];
-    if (inc != null && inc.isNotEmpty)
+    if (inc != null && inc.isNotEmpty) {
       t.included.add(asR5(ctx, readJson('$jsonDir/$inc.json')));
+    }
     final reg = t.attrs['register'];
     if (reg != null && reg.isNotEmpty) {
       for (final s in reg.split(',')) {
@@ -311,7 +312,7 @@ Future<void> main(List<String> args) async {
   }
 
   Future<Json> getSD(String url, List<SnapshotMessage> messages) async {
-    var sd = getByUrl(url) ?? ctx.fetch(url);
+    final sd = getByUrl(url) ?? ctx.fetch(url);
     if (sd == null) {
       final u = url.contains('|') ? url.substring(0, url.indexOf('|')) : url;
       throw DefinitionException('Unable to find profile $u');
@@ -389,8 +390,8 @@ Future<void> main(List<String> args) async {
           ..isNewSlicingProcessing = t.attrs['new-slice-processing'] != 'false'
           ..wantThrowExceptions = false
           ..forPublication = t.flag('for-publication')
-          ..allowUnknownProfile = allow(t);
-    pu.setIds(t.source, false);
+          ..allowUnknownProfile = allow(t)
+          ..setIds(t.source, false);
     if (t.flag('sort')) {
       final errors = <String>[];
       await pu.sortDifferential(
@@ -466,7 +467,7 @@ Future<void> main(List<String> args) async {
           } else {
             await testSort(t);
           }
-        } catch (e) {
+        } on Object catch (e) {
           thrown = '$e';
         }
         // HL7's testGen throws when an error message was raised
@@ -525,13 +526,15 @@ Future<void> main(List<String> args) async {
           }
         }
       }
-    } catch (e, st) {
+    } on Object catch (e, st) {
       result = 'FAIL';
       // where our code threw, for anything but a deliberate exception
       final at =
           e is DefinitionException
               ? ''
-              : ' at ${st.toString().split('\n').where((l) => l.contains('snapshot/')).take(3).join(' < ')}';
+              : ' at ${st.toString().split('\n').where(
+                (l) => l.contains('snapshot/'),
+              ).take(3).join(' < ')}';
       detail = 'threw: $e$at';
     }
     if (result == 'pass') {

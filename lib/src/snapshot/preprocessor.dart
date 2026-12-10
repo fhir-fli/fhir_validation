@@ -1332,7 +1332,10 @@ class _Val {
     if (type == 'CodeableConcept') {
       final codings = v['coding'];
       if (codings is List && codings.isNotEmpty) {
-        return '[${codings.map((c) => _codingString((c as Map).cast<String, dynamic>())).join(', ')}]';
+        final coded = codings
+            .map((c) => _codingString((c as Map).cast<String, dynamic>()))
+            .join(', ');
+        return '[$coded]';
       }
       return '[${v['text']}]';
     }

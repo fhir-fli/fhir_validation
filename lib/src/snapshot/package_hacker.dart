@@ -89,14 +89,15 @@ void fixRegisteredResource(Json r, String packageId) {
     const before =
         'Codes for tests or services that can be carried out by a designated '
         'individual, organization or healthcare service.  For laboratory, '
-        'LOINC is  (preferred)[http://build.fhir.org/terminologies.html#'
-        'preferred] and a valueset using LOINC Order codes is available '
+        'LOINC is  '
+        '(preferred)[http://build.fhir.org/terminologies.html#preferred] and '
+        'a valueset using LOINC Order codes is available '
         '[here](valueset-diagnostic-requests.html).';
     const after =
         'Codes for tests or services that can be carried out by a designated '
         'individual, organization or healthcare service.  For laboratory, '
-        'LOINC is  (preferred)[http://build.fhir.org/terminologies.html#'
-        'preferred].';
+        'LOINC is  '
+        '(preferred)[http://build.fhir.org/terminologies.html#preferred].';
     for (final ed in [
       ..._elements(r, 'snapshot'),
       ..._elements(r, 'differential'),
@@ -216,9 +217,7 @@ void _fixSubExtensionUrl(Json sd, String name) {
 /// HL7's fixLoadedResource.
 Json fixLoadedResource(Json r) {
   if (r['resourceType'] == 'StructureDefinition') {
-    for (final ed in _elements(r, 'differential')) {
-      _fixLoadedElement(ed);
-    }
+    _elements(r, 'differential').forEach(_fixLoadedElement);
     for (final ed in _elements(r, 'snapshot')) {
       _fixLoadedElement(ed);
       _fixSimpleQuantity(ed);
