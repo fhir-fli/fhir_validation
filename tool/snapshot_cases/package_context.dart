@@ -108,7 +108,7 @@ class PackageContext extends SnapshotContext {
   ];
 
   @override
-  Iterable<Json> allStructureDefinitions() => [
+  Future<Iterable<Json>> allStructureDefinitions() async => [
     for (final list in _byUrl.values)
       for (final r in list)
         if (r['resourceType'] == 'StructureDefinition') r,
@@ -222,7 +222,11 @@ class PackageContext extends SnapshotContext {
   }
 
   @override
-  Json? fetchTypeDefinitionRaw(String typeName) {
+  Future<Json?> fetchTypeDefinitionRaw(String typeName) async =>
+      typeDefinition(typeName);
+
+  /// [fetchTypeDefinitionRaw], from memory.
+  Json? typeDefinition(String typeName) {
     if (ProfileUtilities.isAbsoluteUrl(typeName)) {
       final res = fetch(typeName);
       if (res != null && res['resourceType'] == 'StructureDefinition') {
@@ -386,7 +390,7 @@ Json readJson(String path) =>
 /// `name`.
 Json asR5(PackageContext ctx, Json json) {
   final type = json['resourceType'] as String?;
-  final sd = type == null ? null : ctx.fetchTypeDefinitionRaw(type);
+  final sd = type == null ? null : ctx.typeDefinition(type);
   if (sd == null) return json;
   return _shape(ctx, json, sd, type!) as Json;
 }
@@ -431,7 +435,7 @@ Object? _shape(PackageContext ctx, Object? v, Json sd, String path) {
     }
     if (k.startsWith('_')) {
       // a primitive's id and extensions: an Element
-      final el = ctx.fetchTypeDefinitionRaw('Element');
+      final el = ctx.typeDefinition('Element');
       out[k] =
           el == null ? entry.value : _shape(ctx, entry.value, el, 'Element');
       continue;
@@ -468,7 +472,7 @@ Object? _shapeChild(
     if (v is List) return [for (final x in v) x is Json ? asR5(ctx, x) : x];
     return v is Json ? asR5(ctx, v) : v;
   }
-  final tsd = ctx.fetchTypeDefinitionRaw(code);
+  final tsd = ctx.typeDefinition(code);
   if (tsd == null || tsd['kind'] == 'primitive-type') return v;
   return _shape(ctx, v, tsd, tsd['type'] as String);
 }

@@ -1,0 +1,193 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:fhir_node/fhir_node.dart';
+import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
+import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/snapshot/package_hacker.dart';
+import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
+import 'package:fhir_validation/src/snapshot/structure_definition_hacker.dart';
+import 'package:test/test.dart';
+
+/// The validator validates against a StructureDefinition's snapshot, and
+/// generates one for a definition held without one, as HL7's validator
+/// does (SimpleWorkerContext.fetchResource generates the snapshot of a
+/// definition that has none). Definitions are the files in
+/// test/fixtures/r4b, copied unchanged from hl7.fhir.r4b.core#4.3.0
+/// (CC0-1.0); a profile's published snapshot is taken off to make it
+/// differential-only, and the published snapshot, with the fixes HL7
+/// makes to a definition as it loads it, is what the generated one is
+/// compared with.
+void main() {
+  Map<String, dynamic> fixture(String name) =>
+      fhirJsonDecode(
+            File(
+              'test/fixtures/r4b/StructureDefinition-$name.json',
+            ).readAsStringSync(),
+          )
+          as Map<String, dynamic>;
+
+  /// The fixtures, with [differentialOnly] held without their snapshots.
+  CanonicalResourceCache cacheWith(Set<String> differentialOnly) {
+    final cache = CanonicalResourceCache();
+    for (final f
+        in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
+      final json = fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      if (differentialOnly.contains(json['id'])) json.remove('snapshot');
+      cache.see(JsonNode.resource(json));
+    }
+    return cache;
+  }
+
+  const engine = FhirValidationEngine(r4Validation);
+
+  List<String> errors(ValidationResults r) => [
+    for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+      '${d.path}: ${d.diagnostics}',
+  ];
+
+  /// What a snapshot element constrains, for comparing two snapshots:
+  /// the parts validation reads.
+  List<String> shape(Map<String, dynamic> sd) => [
+    for (final e in (sd['snapshot'] as Map)['element'] as List)
+      jsonEncode({
+        // in name order: the two are written in different orders
+        for (final k in ((e as Map).keys.toList() as List<String>)..sort())
+          if (const {
+                'id',
+                'path',
+                'sliceName',
+                'slicing',
+                'min',
+                'max',
+                'type',
+                'contentReference',
+                'mustSupport',
+                'isModifier',
+              }.contains(k) ||
+              k.startsWith('fixed') ||
+              k.startsWith('pattern'))
+            k: e[k],
+        // the binding's extensions left out: the publisher that made
+        // these (2022) kept isCommonBinding, which HL7 now leaves out of a
+        // derived snapshot (ProfileUtilities.NON_INHERITED_ED_URLS)
+        if (e['binding'] case final Map<String, dynamic> b)
+          'binding': {'strength': b['strength'], 'valueSet': b['valueSet']},
+        'constraint': [
+          for (final c in e['constraint'] as List? ?? const [])
+            (c as Map)['key'],
+        ],
+      }),
+  ];
+
+  group('a profile held without a snapshot', () {
+    const url = 'http://hl7.org/fhir/StructureDefinition/resprate';
+
+    test('gets the snapshot HL7 publishes for it', () async {
+      final cache = SnapshotResourceCache.over(
+        cacheWith({'resprate'}),
+        r4Validation,
+      );
+      final node = (await cache.getStructureDefinition(url))!;
+      final made = r4Validation.pathBinding.jsonOf(node);
+      // as HL7 loads the published one (R4ToRNLoader, PackageHackerR5):
+      // the SimpleQuantity fix adds sqty-1, which this 2022 snapshot lacks
+      final published = fixPackageResource(
+        fixStructureDefinition(fixture('resprate'), '4.3.0'),
+        '',
+      );
+      expect(shape(made), shape(published));
+    });
+
+    test('is generated once, and the cache given is not changed', () async {
+      final inner = cacheWith({'resprate'});
+      final cache = SnapshotResourceCache.over(inner, r4Validation);
+      final first = await cache.getStructureDefinition(url);
+      expect(await cache.getStructureDefinition(url), same(first));
+      expect(SnapshotResourceCache.over(inner, r4Validation), same(cache));
+      final held = await inner.getStructureDefinition(url);
+      expect(held!.getChildByName('snapshot'), isNull);
+    });
+
+    test('whose base cannot be found comes back as it is held', () async {
+      final inner =
+          CanonicalResourceCache()..see(
+            JsonNode.resource(fixture('resprate')..remove('snapshot')),
+          );
+      final cache = SnapshotResourceCache.over(inner, r4Validation);
+      final node = await cache.getStructureDefinition(url);
+      expect(node, same(await inner.getStructureDefinition(url)));
+    });
+
+    // Validated against its differential, an Observation using the
+    // profile had every element the differential leaves out reported
+    // unknown.
+    Map<String, dynamic> observation({bool withValue = true}) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [url],
+      },
+      'status': 'final',
+      'category': [
+        {
+          'coding': [
+            {
+              'system':
+                  'http://terminology.hl7.org/CodeSystem/observation-category',
+              'code': 'vital-signs',
+            },
+          ],
+        },
+      ],
+      'code': {
+        'coding': [
+          {'system': 'http://loinc.org', 'code': '9279-1'},
+        ],
+      },
+      'subject': {'reference': 'Patient/example'},
+      'effectiveDateTime': '2026-12-09',
+      'issued': '2026-12-09T10:00:00Z',
+      if (withValue)
+        'valueQuantity': {
+          'value': 26,
+          'unit': 'breaths/minute',
+          'system': 'http://unitsofmeasure.org',
+          'code': '/min',
+        },
+    };
+
+    test('validates as it does with its published snapshot', () async {
+      final published = await engine.validateFhirMap(
+        structureToValidate: observation(),
+        resourceCache: cacheWith({}),
+      );
+      final generated = await engine.validateFhirMap(
+        structureToValidate: observation(),
+        resourceCache: cacheWith({'resprate'}),
+      );
+      expect(errors(generated), errors(published));
+      expect(errors(generated), isNot(contains(contains('issued'))));
+    });
+
+    test('still reports what the profile requires', () async {
+      // vitalsigns: Observation.value[x] has no minimum, but vs-2 requires
+      // a value or a dataAbsentReason (or a component)
+      final r = await engine.validateFhirMap(
+        structureToValidate: observation(withValue: false),
+        resourceCache: cacheWith({'resprate'}),
+      );
+      expect(errors(r), contains(contains('vs-2')));
+    });
+
+    test('given as the profile to validate against', () async {
+      final r = await engine.validateFhirMap(
+        structureToValidate: observation(withValue: false),
+        resourceCache: cacheWith({}),
+        structureDefinition: JsonNode.resource(
+          fixture('resprate')..remove('snapshot'),
+        ),
+      );
+      expect(errors(r), contains(contains('vs-2')));
+    });
+  });
+}

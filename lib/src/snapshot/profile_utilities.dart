@@ -307,9 +307,9 @@ abstract class SnapshotContext {
   /// The same map every time, so changes to it are kept.
   Future<Json?> fetchResource(String url);
 
-  /// The core type definition for [typeName], from memory (HL7's
+  /// The core type definition for [typeName] (HL7's
   /// fetchTypeDefinitionRaw: no snapshot is generated).
-  Json? fetchTypeDefinitionRaw(String typeName);
+  Future<Json?> fetchTypeDefinitionRaw(String typeName);
 
   /// The FHIRPath engine snapshot generation parses constraints with (HL7's
   /// ProfileUtilities fpe). One engine, kept: generation toggles its
@@ -318,7 +318,7 @@ abstract class SnapshotContext {
 
   /// Every StructureDefinition loaded (HL7's
   /// fetchResourcesByType(StructureDefinition.class)).
-  Iterable<Json> allStructureDefinitions();
+  Future<Iterable<Json>> allStructureDefinitions();
 
   /// The web page path of [sd] (HL7's getWebPath), or null.
   String? webPath(Json sd);
@@ -515,14 +515,14 @@ class ProfileUtilities {
     }
     // SimpleWorkerContext.fetchResource: a StructureDefinition comes back
     // with its snapshot generated
-    await _contextGenerate(sd);
+    await ensureSnapshot(sd);
     return sd;
   }
 
   /// BaseWorkerContext.generateSnapshot(sd, breadcrumb): generates [sd]'s
   /// snapshot unless that was done; a failure is logged by HL7 and passed
   /// over, here too.
-  Future<void> _contextGenerate(Json sd) async {
+  Future<void> ensureSnapshot(Json sd) async {
     if (_generatedSnapshot[sd] ?? false) return;
     if (isGenerating(sd)) {
       throw StateError(
@@ -584,7 +584,7 @@ class ProfileUtilities {
       case XVerExtensionStatus.valid:
         final sd = xver.getDefinition(url)!;
         await generateSnapshot(
-          (await fetchTypeDefinition('Extension'))!,
+          await fetchTypeDefinition('Extension'),
           sd,
           sd['url'] as String?,
           webUrl,
@@ -601,8 +601,8 @@ class ProfileUtilities {
       final res = await fetchStructureDefinition(typeName);
       if (res != null) return res;
     }
-    final sd = context.fetchTypeDefinitionRaw(typeName);
-    if (sd != null) await _contextGenerate(sd);
+    final sd = await context.fetchTypeDefinitionRaw(typeName);
+    if (sd != null) await ensureSnapshot(sd);
     return sd;
   }
 
@@ -688,7 +688,7 @@ class ProfileUtilities {
         src = await fetchTypeDefinition(type);
       } else if (types.isEmpty) {
         throw DefinitionException(
-          "No defined children and no type information on element "
+          'No defined children and no type information on element '
           "'${element.id}'",
         );
       } else if (types.length > 1) {
@@ -1085,7 +1085,7 @@ class ProfileUtilities {
             url ?? '',
             'The profile ${derived['url']} has $ce '
             '${ce == 1 ? 'element' : 'elements'} in the differential '
-            '(${missing.join(', ')}) that don\'t have a matching element in '
+            "(${missing.join(', ')}) that don't have a matching element in "
             'the snapshot: check that the path and definitions are legal in '
             'the differential (including order)',
           );
@@ -1324,7 +1324,7 @@ class ProfileUtilities {
         if (!reslices[key]!.count(ed, sn)) {
           addMessage(
             'StructureDefinition.snapshot.element[$i]',
-            formatMessage('SNAPSHOT_DUPLICATE_SLICE_NAME', [sn, ed.id, "$i"]),
+            formatMessage('SNAPSHOT_DUPLICATE_SLICE_NAME', [sn, ed.id, '$i']),
             SnapshotSeverity.error,
             ignorable: true,
           );
@@ -1334,7 +1334,7 @@ class ProfileUtilities {
         if (!slices[ed.path]!.count(ed, sn)) {
           addMessage(
             'StructureDefinition.snapshot.element[$i]',
-            formatMessage('SNAPSHOT_DUPLICATE_SLICE_NAME', [sn, ed.id, "$i"]),
+            formatMessage('SNAPSHOT_DUPLICATE_SLICE_NAME', [sn, ed.id, '$i']),
             SnapshotSeverity.error,
             ignorable: true,
           );
@@ -1872,10 +1872,10 @@ class ProfileUtilities {
   }
 
   Future<bool> _isCompatibleType(String base, Json sdt) async {
-    final sdb = context.fetchTypeDefinitionRaw(base);
+    final sdb = await context.fetchTypeDefinitionRaw(base);
     if (sdb == null) return false;
     if (sdb['type'] == sdt['type']) return true;
-    var sd = context.fetchTypeDefinitionRaw(sdt['type'] as String? ?? '');
+    var sd = await context.fetchTypeDefinitionRaw(sdt['type'] as String? ?? '');
     while (sd != null) {
       if (sd['type'] == sdb['type']) return true;
       if (sd['url'] == sdb['url']) return true;
@@ -2051,14 +2051,18 @@ class ProfileUtilities {
   }
 
   /// HL7's determineFixedType.
-  String? determineFixedType(List<Json> diffMatches, String? fixedType, int i) {
+  Future<String?> determineFixedType(
+    List<Json> diffMatches,
+    String? fixedType,
+    int i,
+  ) async {
     final d = diffMatches[i];
     if (d.types.isEmpty && d.hasSliceName) {
       final n = tail(d.path).replaceAll('[x]', '');
       final t = d.sliceName!.substring(n.length);
-      if (isDataTypeName(t)) {
+      if (await isDataTypeName(t)) {
         return t;
-      } else if (isPrimitive(uncapitalize(t))) {
+      } else if (await isPrimitive(uncapitalize(t))) {
         return uncapitalize(t);
       }
       throw DefinitionException(
@@ -2147,11 +2151,11 @@ class ProfileUtilities {
 
   /// HL7's diffsConstrainTypes: whether the differential's matches are type
   /// slices of a choice element, collecting them in [typeList].
-  bool diffsConstrainTypes(
+  Future<bool> diffsConstrainTypes(
     List<Json> diffMatches,
     String cPath,
     List<TypeSlice> typeList,
-  ) {
+  ) async {
     final p = diffMatches[0].path;
     if (!p.endsWith('[x]') && !cPath.endsWith('[x]')) return false;
     typeList.clear();
@@ -2165,27 +2169,27 @@ class ProfileUtilities {
         if (ed.hasSliceName && ed.types.length == 1) {
           typeList.add(TypeSlice(ed, ed.types[0].workingCode));
         } else if (ed.hasSliceName && ed.types.isEmpty) {
-          if (isDataTypeName(s)) {
+          if (await isDataTypeName(s)) {
             typeList.add(TypeSlice(ed, s));
-          } else if (isPrimitive(uncapitalize(s))) {
+          } else if (await isPrimitive(uncapitalize(s))) {
             typeList.add(TypeSlice(ed, uncapitalize(s)));
           } else {
             final tn =
                 ed.sliceName!.startsWith(rn)
                     ? ed.sliceName!.substring(rn.length)
                     : ed.sliceName!;
-            if (isDataTypeName(tn)) {
+            if (await isDataTypeName(tn)) {
               typeList.add(TypeSlice(ed, tn));
-            } else if (isPrimitive(uncapitalize(tn))) {
+            } else if (await isPrimitive(uncapitalize(tn))) {
               typeList.add(TypeSlice(ed, uncapitalize(tn)));
             }
           }
         } else if (!ed.hasSliceName && s != '[x]') {
-          if (isDataTypeName(s)) {
+          if (await isDataTypeName(s)) {
             typeList.add(TypeSlice(ed, s));
-          } else if (_isConstrainedDataType(s)) {
-            typeList.add(TypeSlice(ed, _baseType(s)));
-          } else if (isPrimitive(uncapitalize(s))) {
+          } else if (await _isConstrainedDataType(s)) {
+            typeList.add(TypeSlice(ed, await _baseType(s)));
+          } else if (await isPrimitive(uncapitalize(s))) {
             typeList.add(TypeSlice(ed, uncapitalize(s)));
           }
         } else if (!ed.hasSliceName && s == '[x]') {
@@ -2234,10 +2238,10 @@ class ProfileUtilities {
   }
 
   /// HL7's getTypeCharacteristics.
-  Set<String>? getTypeCharacteristics(String? type) {
+  Future<Set<String>?> getTypeCharacteristics(String? type) async {
     if (type == null) return null;
     final res = <String>{};
-    final sd = context.fetchTypeDefinitionRaw(type);
+    final sd = await context.fetchTypeDefinitionRaw(type);
     if (sd != null && hasExtension(sd, _extTypeCharacteristics)) {
       for (final ext in extensionsOf(sd)) {
         if (ext['url'] == _extTypeCharacteristics) {
@@ -2323,12 +2327,17 @@ class ProfileUtilities {
   };
 
   /// HL7's removeInapplicableTypeConstraints.
-  void removeInapplicableTypeConstraints(Json ed, bool typesRestricted) {
-    if (ed['binding'] != null && !_hasBindableType(ed)) ed.remove('binding');
+  Future<void> removeInapplicableTypeConstraints(
+    Json ed,
+    bool typesRestricted,
+  ) async {
+    if (ed['binding'] != null && !await _hasBindableType(ed)) {
+      ed.remove('binding');
+    }
     if (!typesRestricted || !ed.hasType) return;
     final characteristics = <String>{};
     for (final tr in ed.types) {
-      final tc = getTypeCharacteristics(tr.workingCode);
+      final tc = await getTypeCharacteristics(tr.workingCode);
       // don't know about this type, so don't know what makes sense
       if (tc == null) return;
       characteristics.addAll(tc);
@@ -2349,7 +2358,7 @@ class ProfileUtilities {
     }
   }
 
-  bool _hasBindableType(Json ed) {
+  Future<bool> _hasBindableType(Json ed) async {
     final codes = [
       for (final tr in ed.types) tr.workingCode,
     ];
@@ -2368,9 +2377,9 @@ class ProfileUtilities {
       }.contains(code)) {
         return true;
       }
-      final sd = context.fetchTypeDefinitionRaw(code);
+      final sd = await context.fetchTypeDefinitionRaw(code);
       if (sd != null && hasExtension(sd, _extBindingStyle)) return true;
-      final tc = getTypeCharacteristics(code);
+      final tc = await getTypeCharacteristics(code);
       if (tc != null && tc.contains('can-bind')) return true;
     }
     return false;
@@ -2585,18 +2594,18 @@ class ProfileUtilities {
   ].join(', ');
 
   /// HL7's isDataType(List): every type is a data type or a primitive.
-  bool isDataType(List<Json> types) {
+  Future<bool> isDataType(List<Json> types) async {
     if (types.isEmpty) return false;
     for (final type in types) {
       final t = type.workingCode;
-      if (!isDataTypeName(t) && !isPrimitive(t)) return false;
+      if (!await isDataTypeName(t) && !await isPrimitive(t)) return false;
     }
     return true;
   }
 
   /// HL7's isDataType(String).
-  bool isDataTypeName(String value) {
-    final sd = context.fetchTypeDefinitionRaw(value);
+  Future<bool> isDataTypeName(String value) async {
+    final sd = await context.fetchTypeDefinitionRaw(value);
     if (sd == null) {
       // might be running before all SDs are available
       return const {
@@ -2612,15 +2621,16 @@ class ProfileUtilities {
     return sd['kind'] == 'complex-type' && sd['derivation'] == 'specialization';
   }
 
-  bool _isConstrainedDataType(String value) {
-    final sd = context.fetchTypeDefinitionRaw(value);
-    if (sd == null)
+  Future<bool> _isConstrainedDataType(String value) async {
+    final sd = await context.fetchTypeDefinitionRaw(value);
+    if (sd == null) {
       return const {'SimpleQuantity', 'MoneyQuantity'}.contains(value);
+    }
     return sd['kind'] == 'complex-type' && sd['derivation'] == 'constraint';
   }
 
-  String _baseType(String value) {
-    final sd = context.fetchTypeDefinitionRaw(value);
+  Future<String> _baseType(String value) async {
+    final sd = await context.fetchTypeDefinitionRaw(value);
     if (sd != null) return _typeName(sd);
     if (const {'SimpleQuantity', 'MoneyQuantity'}.contains(value)) {
       return 'Quantity';
@@ -2631,8 +2641,8 @@ class ProfileUtilities {
   }
 
   /// HL7's isPrimitive.
-  bool isPrimitive(String value) {
-    final sd = context.fetchTypeDefinitionRaw(value);
+  Future<bool> isPrimitive(String value) async {
+    final sd = await context.fetchTypeDefinitionRaw(value);
     if (sd == null) {
       return const {
         'base64Binary', 'boolean', 'canonical', 'code', 'date', 'dateTime', //
@@ -3766,25 +3776,26 @@ class ProfileUtilities {
       final bc = base['condition'] as List<dynamic>? ?? const [];
       if (!bc.contains(id)) listFor(base, 'condition').add(id);
     }
-    removeInapplicableTypeConstraints(
+    await removeInapplicableTypeConstraints(
       dest,
       derived.hasType && dest.types.length < baseTypeCount,
     );
     final fk = choiceKey(dest, 'fixed');
-    if (fk != null)
-      _checkTypeOk(dest, _choiceType(fk, 'fixed'), srcSD, 'fixed');
+    if (fk != null) {
+      _checkTypeOk(dest, await _choiceType(fk, 'fixed'), srcSD, 'fixed');
+    }
     final pk = choiceKey(dest, 'pattern');
     if (pk != null) {
-      _checkTypeOk(dest, _choiceType(pk, 'pattern'), srcSD, 'pattern');
+      _checkTypeOk(dest, await _choiceType(pk, 'pattern'), srcSD, 'pattern');
     }
   }
 
   // The FHIR type of a choice key: fixedCodeableConcept -> CodeableConcept,
   // fixedString -> string
-  String _choiceType(String key, String prefix) {
+  Future<String> _choiceType(String key, String prefix) async {
     final t = key.substring(prefix.length);
     final lower = uncapitalize(t);
-    return isPrimitive(lower) ? lower : t;
+    return await isPrimitive(lower) ? lower : t;
   }
 
   void _addListPrim(Json e, String name, Object? value, Object? element) {
@@ -4029,10 +4040,10 @@ class ProfileUtilities {
       b.add(typeRefString(td));
       if (td.code.isNotEmpty && tt == t) matchType = true;
       if (!matchType) {
-        final sdt = context.fetchTypeDefinitionRaw(tt);
+        final sdt = await context.fetchTypeDefinitionRaw(tt);
         if (sdt != null &&
             (sdt['abstract'] == true || sdt['kind'] == 'logical')) {
-          Json? sdb = context.fetchTypeDefinitionRaw(t);
+          var sdb = await context.fetchTypeDefinitionRaw(t);
           while (sdb != null && !matchType) {
             matchType = sdb['type'] == sdt['type'];
             sdb = await findProfile(sdb['baseDefinition'] as String?);

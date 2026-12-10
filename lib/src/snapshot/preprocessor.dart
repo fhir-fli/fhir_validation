@@ -830,7 +830,7 @@ class SnapshotGenerationPreProcessor {
   ];
 
   Future<Json?> _findJointProfile(Json sd1, Json sd2) async {
-    for (final sd in utils.context.allStructureDefinitions()) {
+    for (final sd in await utils.context.allStructureDefinitions()) {
       final bases = _baseDefinitions(sd);
       final b1 =
           bases.contains(sd1['url']) || bases.contains(_versionedUrl(sd1));
@@ -1154,7 +1154,7 @@ class SnapshotGenerationPreProcessor {
     } else {
       sd = v.backbone?.$1 ?? await utils.fetchTypeDefinition(v.type);
       root = v.backbone?.$2 ?? (sd?['type'] as String? ?? v.type);
-      container = v.value is Json ? v.value as Json : const {};
+      container = v.value is Json ? v.value! as Json : const {};
     }
     if (sd == null) return const [];
     final snapshot = snapshotOf(sd);

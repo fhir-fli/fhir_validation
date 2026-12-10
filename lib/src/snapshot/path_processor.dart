@@ -329,7 +329,11 @@ class ProfilePathProcessor {
         cursors,
         slicerElement,
       );
-    } else if (pu.diffsConstrainTypes(diffMatches, currentBasePath, typeList)) {
+    } else if (await pu.diffsConstrainTypes(
+      diffMatches,
+      currentBasePath,
+      typeList,
+    )) {
       await processSimplePathWhereDiffsConstrainTypes(
         currentBasePath,
         diffMatches,
@@ -931,7 +935,7 @@ class ProfilePathProcessor {
           );
         }
         elementDefinition.min = 1;
-        fixedType = pu.determineFixedType(diffMatches, fixedType, i);
+        fixedType = await pu.determineFixedType(diffMatches, fixedType, i);
       }
       newDiffCursor = differential.indexOf(diffMatches[i]);
       newDiffLimit = pu.findEndOfElement(differential, newDiffCursor);
@@ -979,7 +983,7 @@ class ProfilePathProcessor {
               if (!allowedTypes.contains(tr.code)) tr,
           ];
         } else {
-          addImpliedTypeSlices(
+          await addImpliedTypeSlices(
             elementDefinition,
             impliedSliceBase,
             currentBasePath,
@@ -1297,7 +1301,7 @@ class ProfilePathProcessor {
     // already processing it
     if (diffLimit >= cursors.diffCursor &&
         outcome.path.contains('.') &&
-        (pu.isDataType(outcome.types) ||
+        (await pu.isDataType(outcome.types) ||
             pu.isBaseResource(outcome.types) ||
             outcome.hasContentReference)) {
       if (pu.pathStartsWith(
@@ -1311,7 +1315,7 @@ class ProfilePathProcessor {
           final en = tail(outcome.path);
           final tn = tail(d0.path);
           var t = tn.substring(en.length - 3);
-          if (pu.isPrimitive(uncapitalize(t))) t = uncapitalize(t);
+          if (await pu.isPrimitive(uncapitalize(t))) t = uncapitalize(t);
           // keep any additional information
           final ntr = pu.getByTypeName(outcome.types, t);
           if (ntr.isEmpty) ntr.add(<String, dynamic>{'code': t});
@@ -1917,7 +1921,11 @@ class ProfilePathProcessor {
         cursors,
         path,
       );
-    } else if (pu.diffsConstrainTypes(diffMatches, currentBasePath, typeList)) {
+    } else if (await pu.diffsConstrainTypes(
+      diffMatches,
+      currentBasePath,
+      typeList,
+    )) {
       await processPathWithSlicedBaseWhereDiffsConstrainTypes(
         currentBasePath,
         diffMatches,
@@ -2077,7 +2085,10 @@ class ProfilePathProcessor {
         if (dt == null) {
           throw DefinitionException(
             formatMessage('UNKNOWN_TYPE__AT_', [
-              outcome.types.isEmpty ? null : typeRefString(outcome.types[0]),
+              if (outcome.types.isEmpty)
+                null
+              else
+                typeRefString(outcome.types[0]),
               d0.path,
             ]),
           );
@@ -2633,12 +2644,12 @@ class ProfilePathProcessor {
 
   /// HL7's addImpliedTypeSlices: type slices for the types a closed type
   /// slicing would otherwise shut out.
-  void addImpliedTypeSlices(
+  Future<void> addImpliedTypeSlices(
     Json slicer,
     Json base,
     String currentBasePath,
     Set<String> missingTypes,
-  ) {
+  ) async {
     for (final tr in slicer.types) {
       if (missingTypes.contains(tr.code)) {
         final slice = pu.updateURLs(url, webUrl, deepCopy(base), true);
@@ -2655,7 +2666,7 @@ class ProfilePathProcessor {
         slice
           ..min = 0
           ..types = [deepCopy(tr)];
-        pu.removeInapplicableTypeConstraints(slice, true);
+        await pu.removeInapplicableTypeConstraints(slice, true);
         addExtension(slice, extImpliedTypeSlice, <String, dynamic>{
           'valueBoolean': true,
         });
@@ -2820,7 +2831,7 @@ class ProfilePathProcessor {
       }
     }
     for (var i = start; i < diffMatches.length; i++) {
-      final type = pu.determineFixedType(diffMatches, fixedType, i);
+      final type = await pu.determineFixedType(diffMatches, fixedType, i);
       if (diffMatches[i].min > 0) {
         if (diffMatches.length > i + 1) {
           throw DefinitionException(
@@ -2917,7 +2928,12 @@ class ProfilePathProcessor {
     }
     if (e.max != '0') {
       final missingTypes = pu.getListOfTypes(e)..removeAll(coveredTypes);
-      addImpliedTypeSlices(e, impliedSliceBase, currentBasePath, missingTypes);
+      await addImpliedTypeSlices(
+        e,
+        impliedSliceBase,
+        currentBasePath,
+        missingTypes,
+      );
     }
     cursors
       ..baseCursor =

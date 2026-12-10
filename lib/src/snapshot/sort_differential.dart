@@ -348,7 +348,7 @@ extension SortDifferential on ProfileUtilities {
       final edLastNode = tail(ed.path);
       final childLastNode = tail(self.path);
       var p = childLastNode.substring(edLastNode.length - 3);
-      if (isPrimitive(uncapitalize(p))) p = uncapitalize(p);
+      if (await isPrimitive(uncapitalize(p))) p = uncapitalize(p);
       final sd = await findProfile(_sdNs(p));
       if (sd == null) {
         throw DefinitionException(

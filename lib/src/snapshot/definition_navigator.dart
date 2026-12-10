@@ -110,7 +110,6 @@ class DefinitionNavigator {
 
   List<DefinitionNavigator>? _children;
   List<DefinitionNavigator>? _slices;
-  // ignore: unused_field
   Json? _typeOfChildren;
   bool _inlineChildren = false;
   // ignore: unused_field
@@ -219,8 +218,9 @@ class DefinitionNavigator {
               final t = path.substring(polymorphicRoot.length);
               var sd = await utils.fetchTypeDefinition(t);
               sd ??= await utils.fetchTypeDefinition(uncapitalize(t));
-              if (sd != null)
+              if (sd != null) {
                 dn.manualType = <String, dynamic>{'code': sd['type']};
+              }
             }
           } else if (dn.current()!.hasSliceName) {
             if (diff && tail(dn.current()!.path) == 'extension') {
