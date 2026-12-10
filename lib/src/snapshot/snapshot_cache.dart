@@ -55,6 +55,14 @@ class SnapshotResourceCache extends ResourceCache {
   /// The node [inner] gave -> the same definition with its snapshot.
   final Expando<FhirNode> _withSnapshot = Expando();
 
+  /// Why generation failed, for a definition [inner] gave, or null (HL7
+  /// logs it and goes on: a snapshot made before the failure is still
+  /// used, as HL7's is).
+  String? problemWith(FhirNode node) {
+    final json = _context._json[node];
+    return json == null ? null : snapshotProblem[json];
+  }
+
   /// [node], or, when it is a StructureDefinition with no snapshot, the
   /// definition with its snapshot generated; [node] itself when that
   /// fails.
@@ -136,6 +144,16 @@ class _CacheContext extends SnapshotContext {
   /// fixes for one named package are not made.
   static Json _loaded(Json r) {
     if (r['resourceType'] == 'StructureDefinition') {
+      // HL7's JSON parser reads a primitive by its text: a max written as
+      // a number ("max": 0) is the string "0"
+      for (final part in const ['differential', 'snapshot']) {
+        for (final e in (r[part] as Map?)?['element'] as List? ?? const []) {
+          if (e is! Map) continue;
+          if (e['max'] is num) e['max'] = '${e['max']}';
+          final base = e['base'];
+          if (base is Map && base['max'] is num) base['max'] = '${base['max']}';
+        }
+      }
       final v = r['fhirVersion'] as String? ?? '';
       if (RegExp(r'^(4\.0|4\.1|4\.3|3\.2|3\.3|3\.5)').hasMatch(v)) {
         fixStructureDefinition(r, v);

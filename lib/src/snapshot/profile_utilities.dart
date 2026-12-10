@@ -271,6 +271,11 @@ class SnapshotMessage {
   String toString() => '${severity.name} @ $path: $message';
 }
 
+/// Why the context's generation of a definition's snapshot failed (what
+/// HL7 logs, BaseWorkerContext.generateSnapshot). A snapshot made before
+/// the failure stays, as HL7's does.
+final Expando<String> snapshotProblem = Expando('snapshotProblem');
+
 // HL7's StructureDefinition.generatingSnapshot and generatedSnapshot:
 // flags on the object, seen by every ProfileUtilities and the context
 final Expando<bool> _generatingSnapshot = Expando('generatingSnapshot');
@@ -522,6 +527,7 @@ class ProfileUtilities {
   /// BaseWorkerContext.generateSnapshot(sd, breadcrumb): generates [sd]'s
   /// snapshot unless that was done; a failure is logged by HL7 and passed
   /// over, here too.
+  /// Why generation failed is kept in [snapshotProblem].
   Future<void> ensureSnapshot(Json sd) async {
     if (_generatedSnapshot[sd] ?? false) return;
     if (isGenerating(sd)) {
@@ -532,8 +538,9 @@ class ProfileUtilities {
     }
     try {
       await contextGenerateSnapshot(sd);
-    } on Object {
+    } on Object catch (e) {
       // HL7: "not sure what to do in this case?" - logged
+      snapshotProblem[sd] = '$e';
     }
   }
 

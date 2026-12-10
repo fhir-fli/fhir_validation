@@ -71,7 +71,14 @@ extension Ed on Json {
   set min(int v) => this['min'] = v;
   bool get hasMin => this['min'] != null;
 
-  String? get max => this['max'] as String?;
+  // HL7's JSON parser reads a primitive written as a JSON number by its
+  // text, so `"max": 0` (as in the validator suite's opdef-out-profile.json)
+  // is "0"
+  String? get max => switch (this['max']) {
+    null => null,
+    final String v => v,
+    final Object v => '$v',
+  };
   set max(String? v) => v == null ? remove('max') : this['max'] = v;
   bool get hasMax => max != null;
 

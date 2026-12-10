@@ -8,7 +8,8 @@
 // --snapshots=<dir>: each StructureDefinition a test's own files give
 // without a snapshot is written to <dir> as the validator read it, its
 // snapshot generated (or not, when generation failed), with a line in
-// <dir>/index.tsv naming the test's FHIR version, packages and files, for
+// <dir>/index.tsv naming the test's FHIR version, packages and files (and
+// why generation failed, when it did), for
 // tool/hl7_test_cases/snapshot_crosscheck.sh to have HL7's validator
 // generate the same snapshots.
 //
@@ -16,8 +17,11 @@
 // outcomes/java). Packages come from ~/.fhir/packages (the FHIR package
 // cache); one that is not there is fetched from packages.fhir.org into it.
 //
-// Last run: suite commit 876e36e0 (2026-12-08), results in
-// run-876e36e.tsv, counts in summary-876e36e.txt (summarize.py).
+// Runs: suite commit 876e36e0 (2026-12-08). Before snapshot generation:
+// run-876e36e.tsv, counts in summary-876e36e.txt (summarize.py). With
+// it (2026-12-09): run-876e36e-snapshots.tsv, summary-876e36e-snapshots.txt,
+// and each generated snapshot against HL7's validator 7.0.10 in
+// snapshots-876e36e-vs-hl7-7.0.10.tsv (snapshot_crosscheck.sh).
 //
 // What the suite asks (its readme.md): "the validators should agree about
 // what is and isn't valid"; messages and counts may differ. So each line
@@ -577,6 +581,9 @@ Future<void> main(List<String> argv) async {
             final safe = name.replaceAll(RegExp('[^A-Za-z0-9._-]'), '_');
             for (final url in noSnapshot) {
               final sd = await withSnapshots.getStructureDefinition(url);
+              final held = await cache.getStructureDefinition(url);
+              final problem =
+                  held == null ? null : withSnapshots.problemWith(held);
               final tail = url
                   .split('/')
                   .last
@@ -597,6 +604,7 @@ Future<void> main(List<String> argv) async {
                   url,
                   ownPackages.join(','),
                   ownFiles.join(','),
+                  _flat(problem ?? ''),
                 ].join('\t'),
               );
               await dumpIndex.flush();

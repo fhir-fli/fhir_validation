@@ -80,6 +80,40 @@ void main() {
       }),
   ];
 
+  test('a max written as a JSON number is read as its text', () async {
+    // HL7's JSON parser reads a primitive by its text: the validator
+    // suite's opdef-out-profile.json has "max": 0, and HL7's validator
+    // (7.0.10) gives that element max "0"
+    const url = 'http://example.org/StructureDefinition/no-address';
+    final inner = cacheWith({})..see(
+      JsonNode.resource({
+        'resourceType': 'StructureDefinition',
+        'url': url,
+        'name': 'NoAddress',
+        'status': 'active',
+        'fhirVersion': '4.3.0',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Patient',
+        'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Patient',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {'id': 'Patient.address', 'path': 'Patient.address', 'max': 0},
+          ],
+        },
+      }),
+    );
+    final cache = SnapshotResourceCache.over(inner, r4Validation);
+    final sd = r4Validation.pathBinding.jsonOf(
+      (await cache.getStructureDefinition(url))!,
+    );
+    final address = ((sd['snapshot'] as Map)['element'] as List).firstWhere(
+      (e) => (e as Map)['id'] == 'Patient.address',
+    );
+    expect((address as Map)['max'], '0');
+  });
+
   group('a profile held without a snapshot', () {
     const url = 'http://hl7.org/fhir/StructureDefinition/resprate';
 
