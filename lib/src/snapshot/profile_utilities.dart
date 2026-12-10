@@ -1552,7 +1552,8 @@ class ProfileUtilities {
 
   Future<String> _getExtensionAction(String? url) async {
     if (url == null) return 'defer';
-    final sd = await findProfile(url);
+    // HL7: context.fetchResourceRaw - no snapshot is generated
+    final sd = await context.fetchResource(url);
     if (sd != null && hasExtension(sd, _extSnapshotBehavior)) {
       return extensionValue(extensionByUrl(sd, _extSnapshotBehavior)) ??
           'defer';
@@ -4130,7 +4131,10 @@ class ProfileUtilities {
         hasTargetProfile(url.substring(0, url.indexOf('|')))) {
       return true;
     }
-    final sd = await findProfile(url);
+    // HL7: context.fetchResourceRaw - no snapshot is generated (a target
+    // profile can be the definition being generated: vitalsigns'
+    // hasMember targets vitalsigns)
+    final sd = await context.fetchResource(url);
     if (sd == null) {
       messages.add(
         SnapshotMessage(

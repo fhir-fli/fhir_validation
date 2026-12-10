@@ -104,6 +104,9 @@ class SnapshotResourceCache extends ResourceCache {
     try {
       await _context._readVersion();
       json = _context.jsonOf(node);
+      // this attempt's failure, if any, is the one reported
+      _failed[node] = null;
+      snapshotProblem[json] = null;
       // the context's generation (BaseWorkerContext.generateSnapshot): a
       // failure is passed over, as HL7 logs and passes over it
       await ProfileUtilities(_context, []).ensureSnapshot(json);

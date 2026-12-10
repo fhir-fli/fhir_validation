@@ -277,12 +277,15 @@ class _Walker {
       }
       return;
     }
-    if (!definitions.hasSnapshot) {
+    // HL7's start(): startInner reports a definition with no snapshot and
+    // validates nothing against it; the resource's profiles are still
+    // checked
+    if (definitions.hasSnapshot) {
+      await object(node, definitions, type, isResource: true);
+      await rootConstraints(node, definitions, type);
+    } else {
       _noSnapshot(node, definitions.url);
-      return;
     }
-    await object(node, definitions, type, isResource: true);
-    await rootConstraints(node, definitions, type);
     await _declaredProfiles(node, definitions);
   }
 
@@ -332,7 +335,8 @@ class _Walker {
         continue;
       }
       if (!claimed.hasSnapshot) {
-        _noSnapshot(item, url);
+        // startInner reports it at the resource, with the versioned url
+        _noSnapshot(node, claimed.url);
         continue;
       }
       final root = rootOf(claimed);
@@ -1242,7 +1246,7 @@ class _Walker {
           // against it, then the children the profile spells out.
           final profiles = _typeProfiles(element, type);
           if (profiles.isNotEmpty) {
-            await _againstTypeProfiles(item, profiles, definitions.url);
+            await _againstTypeProfiles(owner, item, profiles, definitions.url);
           } else {
             final typeDefinitions = await definitionsOf(type);
             if (typeDefinitions != null) {
@@ -1272,7 +1276,7 @@ class _Walker {
         final typeDefinitions =
             profiles.isNotEmpty ? null : own ?? await definitionsOf(type);
         if (profiles.isNotEmpty) {
-          await _againstTypeProfiles(item, profiles, definitions.url);
+          await _againstTypeProfiles(owner, item, profiles, definitions.url);
         } else if (typeDefinitions == null) {
           if (_does(InstanceCheck.structure)) {
             _error(
@@ -1321,6 +1325,7 @@ class _Walker {
   /// its type: one, as its own definitions (Validation_VAL_Unknown_Profile
   /// when it cannot be found); several, [_againstProfiles].
   Future<void> _againstTypeProfiles(
+    ObjectNode owner,
     ObjectNode item,
     List<String> profiles,
     String? url,
@@ -1341,7 +1346,17 @@ class _Walker {
       return;
     }
     if (!profile.hasSnapshot) {
-      if (_does(InstanceCheck.structure)) _noSnapshot(item, profiles.single);
+      // HL7's SNAPSHOT_IS_EMPTY (Messages.properties), at the element
+      // that holds the value (InstanceValidator checkChildByDefinition
+      // reports it on stack, not the value's localStack)
+      if (_does(InstanceCheck.structure)) {
+        results.addResult(
+          owner,
+          "The snapshot for the profile '${profile.url}' is empty. This is "
+          'usually due to a processing error logged elsewhere',
+          Severity.error,
+        );
+      }
       return;
     }
     await object(item, profile, idOf(first));

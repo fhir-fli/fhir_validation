@@ -43,6 +43,11 @@ void main() {
 
   const engine = FhirValidationEngine(r4Validation);
 
+  /// HL7's Validation_VAL_Profile_NoSnapshot (Messages.properties).
+  String noSnapshot(String url) =>
+      'StructureDefinition $url has no snapshot - validation is against the '
+      'snapshot, so it must be provided';
+
   List<String> errors(ValidationResults r) => [
     for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
       '${d.path}: ${d.diagnostics}',
@@ -238,9 +243,8 @@ void main() {
         resourceCache: withoutBase(),
       );
       expect(errors(r), [
-        'Observation.meta.profile[0]: StructureDefinition $url has no '
-            'snapshot - validation is against the snapshot, so it must be '
-            'provided',
+        // startInner: at the resource, with the versioned url
+        'Observation: ${noSnapshot('$url|4.3.0')}',
       ]);
     });
 
@@ -253,6 +257,7 @@ void main() {
       inner.see(JsonNode.resource(fixture('vitalsigns')));
       final after = (await cache.getStructureDefinition(url))!;
       expect(after.getChildByName('snapshot'), isNotNull);
+      expect(cache.problemWith(before), isNull);
     });
 
     test(
@@ -275,6 +280,36 @@ void main() {
         }
       },
     );
+
+    test('and its base, fetched at once, both get their snapshots', () async {
+      // generation reads the base through the context while the base's
+      // own fetch generates it: one definition, generated one at a time
+      final cache = SnapshotResourceCache.over(
+        cacheWith({'resprate', 'vitalsigns'}),
+        r4Validation,
+      );
+      final both = await Future.wait([
+        cache.getStructureDefinition(url),
+        cache.getStructureDefinition(
+          'http://hl7.org/fhir/StructureDefinition/vitalsigns',
+        ),
+      ]);
+      for (final (node, name) in [
+        (both[0]!, 'resprate'),
+        (both[1]!, 'vitalsigns'),
+      ]) {
+        expect(
+          shape(r4Validation.pathBinding.jsonOf(node)),
+          shape(
+            fixPackageResource(
+              fixStructureDefinition(fixture(name), '4.3.0'),
+              '',
+            ),
+          ),
+          reason: name,
+        );
+      }
+    });
 
     test(
       'for a model with no FHIRPath binding, is reported, not thrown',
@@ -301,6 +336,160 @@ void main() {
         expect(errors(r), [contains('has no snapshot')]);
       },
     );
+
+    // The test model has no FHIRPath binding, so no snapshot is ever
+    // generated through it: every definition held without one stays so.
+    Map<String, dynamic> sd(
+      String url,
+      String type,
+      String base, {
+      List<Map<String, dynamic>>? snapshot,
+      List<Map<String, dynamic>> differential = const [],
+    }) => {
+      'resourceType': 'StructureDefinition',
+      'url': url,
+      'name': type,
+      'status': 'active',
+      'kind': 'resource',
+      'abstract': false,
+      'type': type,
+      'baseDefinition': base,
+      'derivation': 'constraint',
+      if (snapshot != null) 'snapshot': {'element': snapshot},
+      'differential': {'element': differential},
+    };
+    const patientUrl = 'http://hl7.org/fhir/StructureDefinition/Patient';
+
+    test(
+      'of the resource type, the resource profiles are still checked',
+      () async {
+        // HL7's start(): startInner(type) reports the missing snapshot, then
+        // the meta.profile loop validates against each profile regardless
+        const profile = 'http://example.org/StructureDefinition/active';
+        final cache =
+            CanonicalResourceCache()
+              ..see(
+                JsonNode.resource(
+                  sd(
+                    patientUrl,
+                    'Patient',
+                    'http://hl7.org/fhir/StructureDefinition/DomainResource',
+                    differential: [
+                      {'id': 'Patient', 'path': 'Patient'},
+                    ],
+                  ),
+                ),
+              )
+              ..see(
+                JsonNode.resource(
+                  sd(
+                    profile,
+                    'Patient',
+                    patientUrl,
+                    snapshot: [
+                      {
+                        'id': 'Patient',
+                        'path': 'Patient',
+                        'min': 0,
+                        'max': '*',
+                      },
+                      {
+                        'id': 'Patient.meta',
+                        'path': 'Patient.meta',
+                        'min': 0,
+                        'max': '1',
+                        'type': [
+                          {'code': 'Meta'},
+                        ],
+                      },
+                      {
+                        'id': 'Patient.active',
+                        'path': 'Patient.active',
+                        'min': 1,
+                        'max': '1',
+                        'type': [
+                          {'code': 'boolean'},
+                        ],
+                      },
+                    ],
+                  ),
+                ),
+              );
+        final r = await const FhirValidationEngine(TestModel()).validateFhirMap(
+          structureToValidate: {
+            'resourceType': 'Patient',
+            'meta': {
+              'profile': [profile],
+            },
+          },
+          resourceCache: cache,
+        );
+        // (Patient.meta's type is not in this cache: that error is the
+        // cache's, not the point)
+        expect(errors(r).first, 'Patient: ${noSnapshot(patientUrl)}');
+        expect(
+          errors(r),
+          contains(contains('Patient.active: minimum required = 1')),
+        );
+      },
+    );
+
+    test('named as a type profile, is reported as HL7 reports it', () async {
+      // one profile on the type: SNAPSHOT_IS_EMPTY, at the element that
+      // holds the value (InstanceValidator checkChildByDefinition)
+      const nameProfile = 'http://example.org/StructureDefinition/name';
+      final cache =
+          CanonicalResourceCache()
+            ..see(
+              JsonNode.resource(
+                sd(
+                  patientUrl,
+                  'Patient',
+                  'http://hl7.org/fhir/StructureDefinition/DomainResource',
+                  snapshot: [
+                    {'id': 'Patient', 'path': 'Patient', 'min': 0, 'max': '*'},
+                    {
+                      'id': 'Patient.name',
+                      'path': 'Patient.name',
+                      'min': 0,
+                      'max': '*',
+                      'type': [
+                        {
+                          'code': 'HumanName',
+                          'profile': [nameProfile],
+                        },
+                      ],
+                    },
+                  ],
+                ),
+              ),
+            )
+            ..see(
+              JsonNode.resource(
+                sd(
+                  nameProfile,
+                  'HumanName',
+                  'http://hl7.org/fhir/StructureDefinition/HumanName',
+                  differential: [
+                    {'id': 'HumanName', 'path': 'HumanName'},
+                  ],
+                ),
+              ),
+            );
+      final r = await const FhirValidationEngine(TestModel()).validateFhirMap(
+        structureToValidate: {
+          'resourceType': 'Patient',
+          'name': [
+            {'family': 'Okello'},
+          ],
+        },
+        resourceCache: cache,
+      );
+      const empty =
+          "The snapshot for the profile '$nameProfile' is empty. This is "
+          'usually due to a processing error logged elsewhere';
+      expect(errors(r), ['Patient: $empty']);
+    });
 
     test('one cache read by two models is completed for each', () {
       final inner = cacheWith({'resprate'});

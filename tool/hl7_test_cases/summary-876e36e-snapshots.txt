@@ -26,7 +26,7 @@ run: 1003; threw: 0
      version   run  agree  missed falseflag  agree%
          4.0   685    490     173        22   71.5%
          4.3     9      4       3         2   44.4%
-         5.0   309    218      80        11   70.6%
+         5.0   309    220      80         9   71.2%
 
        suite   run  agree  missed falseflag  agree%
          api    11      4       6         1   36.4%
@@ -50,10 +50,10 @@ questionnaire   101     34      67         0   33.7%
           tx   118     76      42         0   64.4%
  tx-advanced     5      2       3         0   40.0%
 tx-knowledge    95     94       1         0   98.9%
-          v2     4      2       0         2   50.0%
+          v2     4      4       0         0  100.0%
        xhtml    19     15       4         0   78.9%
         xver    13      9       0         4   69.2%
 
 HL7 invalid: 440; we also call invalid: 184
   missed where every HL7 error came from a terminology server: 21
-HL7 valid: 563; we also call valid: 528
+HL7 valid: 563; we also call valid: 530

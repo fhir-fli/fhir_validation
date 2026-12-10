@@ -41,10 +41,10 @@ R4.package-versioning-simple-0.1.0-good.package-version-test-profile-x.json	http
 R4.package-versioning-simple-0.1.0-bad.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
 R4.package-versioning-simple-0.2.0-good.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
 R4.package-versioning-simple-0.2.0-bad.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
-R4.package-versioning-wrapped-0.1.0-good.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		neither made a snapshot
-R4.package-versioning-wrapped-0.1.0-bad.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		neither made a snapshot
-R4.package-versioning-wrapped-0.2.0-good.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		neither made a snapshot
-R4.package-versioning-wrapped-0.2.0-bad.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		neither made a snapshot
+R4.package-versioning-wrapped-0.1.0-good.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
+R4.package-versioning-wrapped-0.1.0-bad.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
+R4.package-versioning-wrapped-0.2.0-good.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
+R4.package-versioning-wrapped-0.2.0-bad.package-version-test-profile-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-x		HL7 made none
 R4.package-versioning-wrapped2-0.1.0-good.package-version-test-profile-other-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-other-x		HL7 made none
 R4.package-versioning-wrapped2-0.1.0-bad.package-version-test-profile-other-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-other-x		HL7 made none
 R4.package-versioning-wrapped2-0.2.0-good.package-version-test-profile-other-x.json	http://hl7.org/fhir/test/StructureDefinition/package-version-test-profile-other-x		HL7 made none
