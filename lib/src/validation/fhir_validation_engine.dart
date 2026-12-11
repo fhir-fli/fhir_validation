@@ -173,11 +173,13 @@ class FhirValidationEngine {
     // HL7's JsonParser.parse: the definition a resourceDefinition names,
     // when it names one, else its resourceType's (the walker reports a
     // resourceDefinition it cannot use).
+    final named =
+        resourceDefinition is String
+            ? await cache.getStructureDefinition(resourceDefinition)
+            : null;
     final sd =
         structureDefinition == null
-            ? (resourceDefinition is String
-                    ? await cache.getStructureDefinition(resourceDefinition)
-                    : null) ??
+            ? named ??
                 await cache.getStructureDefinition(typeCodeCanonical(type))
             : await cache.withSnapshot(structureDefinition);
 
@@ -193,11 +195,11 @@ class FhirValidationEngine {
     return _evaluateResource(
       source: source ?? jsonEncode(structureToValidate),
       structureDefinition: sd,
-      // HL7's JsonParser.parse: the resource is read as the type of its
-      // definition (name = sd.getType()), which a resourceDefinition may
-      // make another than its resourceType's.
-      type: switch (sd.getChildByName('type')?.primitiveValue) {
-        final String t when structureDefinition == null => t,
+      // HL7's JsonParser.parse: the resource is read as the type of the
+      // definition its resourceDefinition names, when it names one (name =
+      // sd.getType()), whatever profile it is then checked against.
+      type: switch (named?.getChildByName('type')?.primitiveValue) {
+        final String t => t,
         _ => type,
       },
       resourceCache: cache,

@@ -332,16 +332,59 @@ class _Walker {
       }
       return;
     }
+    final readAs = switch (named?.getChildByName('type')?.primitiveValue) {
+      final String t => t,
+      _ => type,
+    };
+    // HL7's validateResource, "special case: we have a bundle, and the
+    // profile is not for a bundle. We'll try the first entry instead"
+    // (typeMatchesDefn, getFirstEntry): only that entry's resource is then
+    // checked, against the profile.
+    if (structureDefinition != null &&
+        readAs == 'Bundle' &&
+        !_typeMatches('Bundle', structureDefinition)) {
+      final entries = node.getPropertyNode('entry');
+      final first =
+          entries is ArrayNode && entries.children.isNotEmpty
+              ? switch (entries.children.first) {
+                final ObjectNode entry => entry.getPropertyNode('resource'),
+                _ => null,
+              }
+              : null;
+      final firstType =
+          first is ObjectNode ? _property(first, 'resourceType') : null;
+      if (first is ObjectNode &&
+          firstType is String &&
+          _typeMatches(firstType, structureDefinition)) {
+        await resource(first, structureDefinition: structureDefinition);
+        return;
+      }
+    }
+    // HL7's validateResource: a profile for another type than the one the
+    // resource is read as is reported (VALIDATION_VAL_PROFILE_WRONGTYPE,
+    // checkResourceName: its type, or the type's last url segment) and
+    // nothing else is checked against it (start is not called).
+    if (structureDefinition?.getChildByName('type')?.primitiveValue
+        case final String profileType
+        when readAs != profileType &&
+            readAs != profileType.substring(profileType.lastIndexOf('/') + 1)) {
+      if (_does(InstanceCheck.structure)) {
+        _error(
+          node,
+          "Specified profile type was '$profileType' in profile "
+          "'${structureDefinitionUrl(structureDefinition!)}', but found type "
+          "'$readAs'",
+          null,
+        );
+      }
+      return;
+    }
     if (definition != null && _does(InstanceCheck.structure)) {
       await _checkAdditionalResource(node, definition, resourceDefinition);
     }
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
     // checked
-    final readAs = switch (named?.getChildByName('type')?.primitiveValue) {
-      final String t => t,
-      _ => type,
-    };
     if (definitions.hasSnapshot) {
       await object(node, definitions, readAs, isResource: true);
       await rootConstraints(node, definitions, readAs);
@@ -349,6 +392,28 @@ class _Walker {
       _noSnapshot(node, definitions.url);
     }
     await _declaredProfiles(node, definitions);
+  }
+
+  /// HL7's InstanceValidator.typeMatchesDefn: whether a resource of type
+  /// [name] is one [definition] is for. A logical model's type, name or
+  /// id; otherwise its type, read as a regular expression.
+  bool _typeMatches(String name, FhirNode definition) {
+    String? child(String n) => switch (definition
+        .getChildByName(n)
+        ?.primitiveValue) {
+      final String v => v,
+      _ => null,
+    };
+    final type = child('type');
+    if (child('kind') == 'logical') {
+      return name == type || name == child('name') || name == child('id');
+    }
+    if (type == null) return false;
+    try {
+      return RegExp('^(?:$type)\$').hasMatch(name);
+    } on FormatException {
+      return name == type;
+    }
   }
 
   /// [node]'s resourceDefinition, as HL7's JsonParser.parse reads it: the
@@ -563,12 +628,14 @@ class _Walker {
       _error(node, 'Object must have some content', definitions.url);
     }
     if (isResource) {
-      // The type the resource is read as: its resourceType's, or that of
-      // the definition its resourceDefinition names (HL7's JsonParser.parse,
-      // name = sd.getType()).
-      _logical[node] =
-          _logical[node]?.adding(definitionPath) ??
-          LogicalPaths({definitionPath});
+      // The type the resource is read as: its resourceType's or, for the
+      // resource validated, that of the definition its resourceDefinition
+      // names (HL7's JsonParser.parse, name = sd.getType()). A resource
+      // tested against a slice's profile keeps its own.
+      final type = _property(node, 'resourceType');
+      final path =
+          identical(node, root) || type is! String ? definitionPath : type;
+      _logical[node] = _logical[node]?.adding(path) ?? LogicalPaths({path});
     } else {
       _logical[node] ??= LogicalPaths({definitionPath});
     }

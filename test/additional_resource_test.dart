@@ -200,6 +200,104 @@ void main() {
       ),
     );
   });
+  group('against a profile for another type', () {
+    // validator_cli 7.0.10, -version 4.3.0 -profile <the profile>:
+    // VALIDATION_VAL_PROFILE_WRONGTYPE, and nothing checked against it.
+    // (HL7 also reports "Unrecognized property 'foo'" for the first, from
+    // its parser; this walk, stopped, does not.)
+    Future<List<String>> against(
+      String profile,
+      Map<String, dynamic> resource,
+    ) async {
+      final r = await engine.validateFhirMap(
+        structureToValidate: resource,
+        resourceCache: cache,
+        structureDefinition: await cache.getStructureDefinition(profile),
+      );
+      return [
+        for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+          d.diagnostics,
+      ];
+    }
+
+    test('read as another type by its resourceDefinition', () async {
+      const wrong =
+          "Specified profile type was 'Patient' in profile "
+          "'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0', but "
+          "found type 'Bundle'";
+      expect(
+        await against('http://hl7.org/fhir/StructureDefinition/Patient', {
+          'resourceType': 'Patient',
+          'resourceDefinition':
+              'http://hl7.org/fhir/StructureDefinition/Bundle|4.3.0',
+          'type': 'collection',
+          'foo': 1,
+        }),
+        [wrong],
+      );
+    });
+    test('a Bundle: its first entry is checked instead', () async {
+      // HL7: "Unrecognized property 'foo'" at Bundle.entry[0].resource,
+      // and nothing of the Bundle (its missing type).
+      final r = await engine.validateFhirMap(
+        structureToValidate: {
+          'resourceType': 'Bundle',
+          'entry': [
+            {
+              'resource': {'resourceType': 'Patient', 'foo': 1},
+            },
+          ],
+        },
+        resourceCache: cache,
+        structureDefinition: await cache.getStructureDefinition(
+          'http://hl7.org/fhir/StructureDefinition/Patient',
+        ),
+      );
+      final errors = r.toJson()['error'] as List<ValidationDiagnostics>;
+      expect(
+        [for (final d in errors) (d.diagnostics, d.path)],
+        [
+          (
+            'Element not found in StructureDefinition (from '
+                'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0)',
+            'Bundle.entry[0].resource.foo',
+          ),
+        ],
+      );
+    });
+    test('a Bundle whose first entry is another type', () async {
+      const wrong =
+          "Specified profile type was 'Patient' in profile "
+          "'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0', but "
+          "found type 'Bundle'";
+      expect(
+        await against('http://hl7.org/fhir/StructureDefinition/Patient', {
+          'resourceType': 'Bundle',
+          'type': 'collection',
+          'entry': [
+            {
+              'resource': {'resourceType': 'Bundle', 'type': 'collection'},
+            },
+          ],
+        }),
+        [wrong],
+      );
+    });
+    test('of another resourceType', () async {
+      const wrong =
+          "Specified profile type was 'Bundle' in profile "
+          "'http://hl7.org/fhir/StructureDefinition/Bundle|4.3.0', but "
+          "found type 'Patient'";
+      expect(
+        await against('http://hl7.org/fhir/StructureDefinition/Bundle', {
+          'resourceType': 'Patient',
+          'id': 'a',
+        }),
+        [wrong],
+      );
+    });
+  });
+
   const wrongType =
       "The JSON element for 'resourceDefinition' has the wrong JSON type: "
       'Number';

@@ -17,11 +17,20 @@
   even when the resourceType is missing. HL7's messages:
   VALIDATION_ADDITIONAL_RESOURCE_ABSENT, _WRONG, _NO_WRONG, _NO (a
   warning), RESOURCEDEFINITION_PROPERTY_WRONG_TYPE and _UNKNOWN.
+- A profile for another type than the resource is read as is reported as
+  HL7 reports it (VALIDATION_VAL_PROFILE_WRONGTYPE, "Specified profile
+  type was ...") and nothing else is checked against it; before, the
+  resource was walked against the profile and every element came out
+  wrong. HL7's special case is kept: a Bundle checked against a profile
+  for the type of its first entry's resource has that resource checked
+  instead.
 - HL7 validator suite (fhir-test-cases 876e36e): 4 fewer valid resources
   called invalid (viewdefinition-profile-definition and -derived, each
   base and profile step; 23 to 19), and 2 invalid ones now caught
   (viewdefinition-profile-definition-absent); every HL7 error line in the
-  viewdefinition and patient-resourcedefinition cases now flagged
+  viewdefinition and patient-resourcedefinition cases now flagged, and
+  PulseOxBundle_25Oct2022's profile step now finds vs-1 on the first
+  entry, as HL7 does, in place of 6 false errors on the Bundle
   (tool/hl7_test_cases/run-876e36e-additional-resources.tsv).
 
 ## [0.13.18]
