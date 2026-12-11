@@ -147,9 +147,16 @@ class FhirValidationEngine {
 
     // Fetch or use provided StructureDefinition, at the canonical the
     // resource type names (typeCodeCanonical has the spec rule).
+    // HL7's JsonParser.parse: the definition a resourceDefinition names,
+    // when it names one, else its resourceType's (the walker reports a
+    // resourceDefinition it cannot use).
+    final resourceDefinition = structureToValidate['resourceDefinition'];
     final sd =
         structureDefinition == null
-            ? await cache.getStructureDefinition(typeCodeCanonical(type))
+            ? (resourceDefinition is String
+                    ? await cache.getStructureDefinition(resourceDefinition)
+                    : null) ??
+                await cache.getStructureDefinition(typeCodeCanonical(type))
             : await cache.withSnapshot(structureDefinition);
 
     if (sd == null) {

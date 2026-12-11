@@ -300,10 +300,20 @@ class _Walker {
       }
       return;
     }
+    // HL7's JsonParser.parse: a resourceDefinition names the definition
+    // the resource is read with (an additional resource, one FHIR does not
+    // define), in place of its resourceType's.
+    final (named, resourceDefinition) = await _resourceDefinition(node);
+    final definition =
+        structureDefinition ??
+        named ??
+        await cache.getStructureDefinition(typeCodeCanonical(type));
     final definitions =
-        structureDefinition == null
+        structureDefinition == null && named == null
             ? await definitionsOf(type)
-            : Definitions.of(structureDefinition);
+            : definition == null
+            ? null
+            : Definitions.of(definition);
     if (definitions == null) {
       if (_does(InstanceCheck.structure)) {
         _error(
@@ -313,6 +323,9 @@ class _Walker {
         );
       }
       return;
+    }
+    if (definition != null && _does(InstanceCheck.structure)) {
+      await _checkAdditionalResource(node, definition, resourceDefinition);
     }
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
@@ -324,6 +337,121 @@ class _Walker {
       _noSnapshot(node, definitions.url);
     }
     await _declaredProfiles(node, definitions);
+  }
+
+  /// [node]'s resourceDefinition, as HL7's JsonParser.parse reads it: the
+  /// StructureDefinition it names, when it is a string that names one
+  /// (RESOURCEDEFINITION_PROPERTY_WRONG_TYPE and _UNKNOWN when not), and
+  /// the string.
+  Future<(FhirNode?, String?)> _resourceDefinition(ObjectNode node) async {
+    final value = node.getPropertyNode('resourceDefinition');
+    if (value == null) return (null, null);
+    if (value is! LiteralNode || value.value is! String) {
+      if (_does(InstanceCheck.structure)) {
+        _error(
+          node,
+          "The JSON element for 'resourceDefinition' has the wrong JSON "
+          'type: ${switch (value) {
+            LiteralNode(:final value) => jsonTypeName(value),
+            ArrayNode() => 'Array',
+            _ => 'Object',
+          }}',
+          null,
+        );
+      }
+      return (null, null);
+    }
+    final url = value.value as String;
+    final found = await cache.getStructureDefinition(url);
+    if (found == null && _does(InstanceCheck.structure)) {
+      _error(
+        node,
+        "The 'resourceDefinition' is '$url', but no additional resource is "
+        'known for that reference',
+        null,
+      );
+    }
+    return (found, url);
+  }
+
+  /// HL7's InstanceValidator.start (hapifhir/org.hl7.fhir.core bb1f1d6b):
+  /// the definition the resource is checked against, followed back through
+  /// the profiles it constrains to the resource it specialises
+  /// (getResourceSpecialization), says whether the resource is an
+  /// additional resource (the tools extension additional-resource). One
+  /// must have that definition's versioned url as its resourceDefinition
+  /// (VALIDATION_ADDITIONAL_RESOURCE_ABSENT, _WRONG); any other should
+  /// have none (VALIDATION_ADDITIONAL_RESOURCE_NO_WRONG, and _NO as a
+  /// warning).
+  Future<void> _checkAdditionalResource(
+    ObjectNode node,
+    FhirNode definition,
+    String? resourceDefinition,
+  ) async {
+    var specialization = definition;
+    final visited = <String?>{};
+    for (
+      FhirNode? sd = definition;
+      sd != null &&
+          sd.getChildByName('derivation')?.primitiveValue == 'constraint' &&
+          visited.add(structureDefinitionUrl(sd));
+    ) {
+      final base = sd.getChildByName('baseDefinition')?.primitiveValue;
+      if (base == null) break;
+      sd = await cache.getStructureDefinition(base);
+      if (sd == null) {
+        specialization = definition;
+        break;
+      }
+      specialization = sd;
+    }
+    final url = structureDefinitionUrl(specialization);
+    final additional =
+        specialization
+            .getChildrenByName('extension')
+            .any(
+              (e) =>
+                  e.getChildByName('url')?.primitiveValue ==
+                      _additionalResource &&
+                  e.getChildByName('value')?.primitiveValue == 'true',
+            ) &&
+        specialization.getChildByName('derivation')?.primitiveValue ==
+            'specialization';
+    final given =
+        resourceDefinition == null || resourceDefinition.isEmpty
+            ? null
+            : resourceDefinition;
+    if (additional) {
+      if (given == null) {
+        _error(
+          node,
+          'This resource is an additional resource, so must have a '
+          "resourceDefinition of '$url'",
+          null,
+        );
+      } else if (given != url) {
+        _error(
+          node,
+          "The value for resourceDefinition of '$given' must be '$url'",
+          null,
+        );
+      }
+    } else if (given != null && given != url) {
+      _error(
+        node,
+        "The value for resourceDefinition of '$given' does not match the "
+        "required value of '$url'. In addition, this is not an additional "
+        "resource, and shouldn't have a resourceDefinition at all",
+        null,
+      );
+    } else if (given != null) {
+      results.addResult(
+        node,
+        'This resource is not an additional resource, so should not have a '
+        "resourceDefinition of '$given'",
+        Severity.warning,
+      );
+    }
   }
 
   /// The profiles [node] claims in `meta.profile`, each checked as HL7's
@@ -451,8 +579,13 @@ class _Walker {
     for (final property in node.children) {
       final key = property.key?.value;
       if (key == null) continue;
-      // A resource's own resourceType, which no element definition lists.
-      if (isResource && key == 'resourceType') continue;
+      // A resource's own resourceType, and the resourceDefinition of an
+      // additional resource, which no element definition lists (HL7's
+      // JsonParser.checkNotProcessed).
+      if (isResource &&
+          (key == 'resourceType' || key == 'resourceDefinition')) {
+        continue;
+      }
       final name = key.startsWith('_') ? key.substring(1) : key;
       var found = false;
       for (var g = 0; g < groups.length && !found; g++) {
@@ -3250,3 +3383,7 @@ bool _isJavaWhitespace(int c) =>
 
 /// How many paths an extension-context message lists.
 const int _listedPaths = 100000;
+
+/// HL7's ExtensionDefinitions.EXT_ADDITIONAL_RESOURCE.
+const _additionalResource =
+    'http://hl7.org/fhir/tools/StructureDefinition/additional-resource';

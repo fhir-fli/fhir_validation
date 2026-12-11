@@ -1,5 +1,24 @@
 # fhir_validation
 
+## [0.13.19]
+
+- Additional resources (resources FHIR does not define, such as
+  SQL on FHIR's ViewDefinition) are read as HL7's JsonParser and
+  InstanceValidator.start read them: a resourceDefinition names the
+  definition the resource is read with and is not an unknown element; a
+  resource whose definition (followed back through the profiles it
+  constrains) carries the tools extension additional-resource must have
+  that definition's versioned url as its resourceDefinition, and any other
+  resource should have none. HL7's messages:
+  VALIDATION_ADDITIONAL_RESOURCE_ABSENT, _WRONG, _NO_WRONG, _NO (a
+  warning), RESOURCEDEFINITION_PROPERTY_WRONG_TYPE and _UNKNOWN.
+- HL7 validator suite (fhir-test-cases 876e36e): 4 fewer valid resources
+  called invalid (viewdefinition-profile-definition and -derived, each
+  base and profile step; 23 to 19), and 2 invalid ones now caught
+  (viewdefinition-profile-definition-absent); every HL7 error line in the
+  viewdefinition and patient-resourcedefinition cases now flagged
+  (tool/hl7_test_cases/run-876e36e-additional-resources.tsv).
+
 ## [0.13.18]
 
 - An extension inside an extension's choice value, nested, no longer
