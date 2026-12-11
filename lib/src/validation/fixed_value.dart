@@ -544,7 +544,9 @@ class FixedValues {
 
   static String? _urlOf(ObjectNode extension) {
     final url = extension.getPropertyNode('url');
-    return url is LiteralNode ? url.value as String? : null;
+    return url is LiteralNode && url.value is String
+        ? url.value as String
+        : null;
   }
 
   static List<Node> _children(ObjectNode node, String name) {

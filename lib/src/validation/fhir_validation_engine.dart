@@ -4,6 +4,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart' show typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
+import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:http/http.dart';
 
 /// A modular FHIR Validator over one version's [ValidationModel].
@@ -38,7 +39,17 @@ class FhirValidationEngine {
     // JSON'. The try now covers exactly what its message claims.
     Map<String, dynamic> resourceMap;
     try {
-      resourceMap = json.decode(structureToValidate) as Map<String, dynamic>;
+      final decoded = json.decode(structureToValidate);
+      if (decoded is! Map<String, dynamic>) {
+        // HL7's JsonParser.parseSource: a resource is an object.
+        return ValidationResults()..addResult(
+          null,
+          'Failed to parse resource JSON: Unexpected content at start of '
+          'JSON: ${_tokenTypeName(decoded)}',
+          Severity.error,
+        );
+      }
+      resourceMap = decoded;
     } on FormatException catch (e) {
       final results = ValidationResults();
       return results..addResult(
@@ -95,8 +106,32 @@ class FhirValidationEngine {
     FhirNode? structureDefinition,
     ResourceCache? resourceCache,
   }) async {
-    final type = structureToValidate['resourceType'] as String?;
     final results = ValidationResults();
+    // HL7's JsonParser (org.hl7.fhir.utilities json.parser, MAX_JSON_DEPTH):
+    // objects and arrays nested more than 500 deep are refused, "well above
+    // any legitimate FHIR resource, but low enough to fail cleanly ...
+    // rather than a StackOverflowError".
+    if (_nestingDepth(structureToValidate) > _maxJsonDepth) {
+      return results..addResult(
+        null,
+        'Failed to parse resource JSON: Exceeded maximum JSON nesting depth '
+        'of $_maxJsonDepth',
+        Severity.error,
+      );
+    }
+    final resourceType = structureToValidate['resourceType'];
+    // HL7's JsonParser: RESOURCETYPE_PROPERTY_WRONG_TYPE (fatal there) for
+    // a resourceType present with any JSON type but a string, null
+    // included: HL7's rt is then a JsonNull, not absent.
+    if (structureToValidate.containsKey('resourceType') &&
+        resourceType is! String) {
+      return results..addResult(
+        null,
+        resourceTypeWrongType(jsonTypeName(resourceType)),
+        Severity.error,
+      );
+    }
+    final type = resourceType as String?;
     // Every StructureDefinition is read with its snapshot: one held as a
     // differential only gets one generated, as HL7's validator does
     // (snapshot_cache.dart).
@@ -174,3 +209,40 @@ class FhirValidationEngine {
     return results;
   }
 }
+
+/// HL7's JsonParser.MAX_JSON_DEPTH.
+const _maxJsonDepth = 500;
+
+/// How deep objects and arrays are nested in [json], the outermost
+/// counting 1, as HL7's parseDepth counts; walked without recursion.
+int _nestingDepth(Object? json) {
+  var deepest = 0;
+  final stack = <(Object?, int)>[(json, 1)];
+  while (stack.isNotEmpty) {
+    final (node, depth) = stack.removeLast();
+    final Iterable<Object?> children;
+    if (node is Map) {
+      children = node.values;
+    } else if (node is List) {
+      children = node;
+    } else {
+      continue;
+    }
+    if (depth > deepest) deepest = depth;
+    if (deepest > _maxJsonDepth) return deepest;
+    for (final c in children) {
+      stack.add((c, depth + 1));
+    }
+  }
+  return deepest;
+}
+
+/// The name HL7's JsonLexer.TokenType gives the first token of [value].
+String _tokenTypeName(Object? value) => switch (value) {
+  null => 'Null',
+  bool() => 'Boolean',
+  num() => 'Number',
+  String() => 'String',
+  List<dynamic>() => 'OpenArray',
+  _ => 'Open',
+};

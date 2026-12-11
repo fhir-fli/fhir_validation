@@ -1,5 +1,49 @@
 # fhir_validation
 
+## [0.13.17]
+
+- Malformed input is reported, never thrown. Found by a new mutation
+  fuzzer, tool/fuzz/fuzz_validator.dart (HL7's R4 examples mutated, against
+  hl7.fhir.r4b.core#4.3.0; tool/fuzz/fuzz.sh restarts it when the process
+  dies inside a case and records that case), each with a test in
+  test/malformed_input_test.dart that fails without its fix, in HL7's
+  JsonParser words (hapifhir/org.hl7.fhir.core bb1f1d6b):
+  - a resourceType that is not a string, JSON null included: "The JSON
+    element 'resourceType' has the wrong JSON type: Number" (and Object,
+    Array, Boolean, Null), for the resource and for each resource inside
+    it (parseResource); it threw a TypeError;
+  - JSON that is not an object: "Unexpected content at start of JSON:
+    OpenArray"; it threw a TypeError;
+  - objects and arrays nested more than 500 deep: "Exceeded maximum JSON
+    nesting depth of 500" (HL7's MAX_JSON_DEPTH); it overflowed the stack;
+  - a Coding.system, or an extension url under a fixed or pattern value,
+    that is not a string; it threw a TypeError.
+- A primitive's JSON type is checked as HL7's JsonParser checks it: a
+  boolean is a JSON boolean, integer, unsignedInt, positiveInt and decimal
+  a JSON number, any other a JSON string ("Error parsing JSON: the
+  primitive value must be a string"); the value is then checked as its
+  text. A boolean that is not true or false gets HL7's "Boolean values
+  must be 'true' or 'false'" in place of "Invalid value for primitive
+  type: boolean". Quoted text is read back as a number only in the
+  number type's own form (its regex), so " 5" or "0x10" is still reported.
+- A blank primitive is checked as HL7's checkPrimitive checks it: empty is
+  "value cannot be empty", only whitespace an information message, either
+  allowed with an id or extensions; a required binding adds "No code
+  provided, and a code is required from the value set"; nothing else of
+  the value is checked. Tests from validator_cli 7.0.10's own output.
+- HL7 validator suite (fhir-test-cases 876e36e): four cases now give
+  HL7's messages exactly (group-choice-bad3-json, cs-order-prop-r4,
+  cs-order-prop-r5, bundle-bad-empty); verdicts unchanged
+  (tool/hl7_test_cases/run-876e36e-malformed.tsv).
+- Fuzzing after the fixes: 10,931 and 7,144 mutated cases with nothing
+  thrown. A case that ends the process was not recorded by those runs.
+- Known, not fixed here: an extension whose valueCodeableConcept holds an
+  extension, nested, grows the paths an extension context is matched
+  against threefold per level (HL7's NodeStack does the same: its
+  validator ran out of memory at 14 levels; this one took 20 s at 12 and
+  ran out of memory at 16). HL7's own 20 MB example
+  Bundle-dataelements.json takes 131 s here and 29 s in HL7's validator.
+
 ## [0.13.16]
 
 - A slicing discriminator is read through the definitions as HL7's
