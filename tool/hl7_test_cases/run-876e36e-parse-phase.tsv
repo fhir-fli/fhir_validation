@@ -315,7 +315,7 @@ version	suite	name	step	status	hl7_valid	our_valid	hl7_errors	our_errors	hl7_err
 4.0	general	issue-2771-red-period-description	base	run	true	true	0	0	0	0			
 4.0	general	parameters-no-name	base	run	false	false	1	1	1	0		[1] Parameters.parameter.name: minimum required = 1, but only found 0 (from http://hl7.org/fhir/StructureDefinition/Parameters|4.0.1)	[1] Parameters.parameter[0].name: Parameters.parameter[0].name: minimum required = 1, but only found 0 (from http://hl7.org/fhir/StructureDefinition/Parameters|4.0.1)
 4.0	general	params-resource	base	run	true	true	0	0	0	0			
-4.0	general	patient-hs-1	base	run	false	true	1	0	0	0		[3] The JSON array for '1' is invalid at index {1} - must have at least one valid value	
+4.0	general	patient-hs-1	base	run	false	false	1	1	1	0		[3] The JSON array for '1' is invalid at index {1} - must have at least one valid value	[3] Patient.name[0].given: The JSON array for '1' is invalid at index {1} - must have at least one valid value
 4.0	general	patient-id-extensions	base	run	false	false	1	1	0	0		[3] Extensions are not allowed on Resource.id ('http://hl7.org/fhir/StructureDefinition/data-absent-reason')	[5] Patient._id.extension[0]: Extensions are not allowed on Resource.id ('http://hl7.org/fhir/StructureDefinition/data-absent-reason')
 4.3	general	patient-id-bad-1 / R4B	base	run	false	true	1	0	0	0		[3] Invalid Resource id: Invalid Characters ('bad-id_1')	
 4.3	general	patient-id-bad-3 / R4B	base	run	false	true	1	0	0	0		[3] Invalid Resource id: Too long (115 chars)	

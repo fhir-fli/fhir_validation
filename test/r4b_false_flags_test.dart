@@ -225,8 +225,19 @@ void main() {
       expect(errors(r), isEmpty);
     });
     test('with nothing beside it, is an error', () async {
+      // HL7's JSON_PROPERTY_INVALID_ARRAY as HL7 prints it (fhir-test-cases
+      // patient-hs-1 expects "The JSON array for '1' is invalid at index
+      // {1} - ..." for a null at index 1).
       final r = await validate(observation([null]));
-      expect(errors(r), contains(contains('event[0]: Invalid value')));
+      expect(
+        errors(r),
+        contains(
+          contains(
+            "effectiveTiming.event: The JSON array for '0' is invalid at "
+            'index {1} - must have at least one valid value',
+          ),
+        ),
+      );
     });
   });
 

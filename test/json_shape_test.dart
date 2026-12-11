@@ -1,0 +1,145 @@
+import 'dart:io';
+
+import 'package:fhir_node/fhir_node.dart';
+import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
+import 'package:fhir_validation/fhir_validation.dart';
+import 'package:test/test.dart';
+
+/// A primitive's JSON as HL7's JsonParser reads it (hapifhir/
+/// org.hl7.fhir.core, elementmodel JsonParser, parseChildPrimitive and
+/// parseChildPrimitiveInstance): a value that is not a JSON boolean, number
+/// or string, or else a `_` partner that is not an object, is reported, by
+/// the element's name and path, and nothing more of it is read (its
+/// constraints included). Those problems are reported even where a
+/// profile for another type stops the rest of the check. Expected texts
+/// and paths are validator_cli 7.0.10's (-version 4.3.0).
+void main() {
+  final cache = CanonicalResourceCache();
+  for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
+    cache.see(
+      JsonNode.resource(
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+      ),
+    );
+  }
+  const engine = FhirValidationEngine(r4Validation);
+
+  Future<List<(String, String)>> errors(String json, {String? profile}) async {
+    final r = await engine.validateFhirString(
+      structureToValidate: json,
+      resourceCache: cache,
+      structureDefinition:
+          profile == null
+              ? null
+              : await cache.getStructureDefinition(
+                'http://hl7.org/fhir/StructureDefinition/$profile',
+              ),
+    );
+    return [
+      for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+        (d.path, d.diagnostics.split(' (from ').first),
+    ];
+  }
+
+  test('an object where a primitive belongs: not read, no ele-1', () async {
+    expect(await errors('{"resourceType":"Patient","gender":{"x":1}}'), [
+      (
+        'Patient.gender',
+        'This property must be a simple value, not an Object (gender at '
+            'Patient.gender)',
+      ),
+    ]);
+  });
+  test('a partner that is no object: named as the element', () async {
+    expect(
+      await errors(
+        '{"resourceType":"Patient","gender":"male","_gender":"x"}',
+      ),
+      [
+        (
+          'Patient.gender',
+          'This property must be an object, not a Primitive property '
+              '(gender at Patient.gender)',
+        ),
+      ],
+    );
+  });
+  test('a partner that is no array where the value is one', () async {
+    // HL7's THIS_BASE_PROPERTY_MUST_BE_AN_ARRAY_NOT_ describes the value.
+    expect(
+      await errors(
+        '{"resourceType":"Patient","name":[{"given":["Jo"],'
+        '"_given":{"id":"a"}}]}',
+      ),
+      [
+        (
+          'Patient.name[0].given',
+          'This base property must be an Array, not an Array',
+        ),
+      ],
+    );
+  });
+  test('an object in an array of primitives: the element path', () async {
+    expect(
+      await errors(
+        '{"resourceType":"Patient","name":[{"family":"A","given":[{"a":1}]}]}',
+      ),
+      [
+        (
+          'Patient.name[0].given',
+          'This property must be a simple value, not an Object (given at '
+              'Patient.name[0].given)',
+        ),
+      ],
+    );
+  });
+  group('against a profile for another type', () {
+    test('the parser problems are still reported', () async {
+      final found = await errors(
+        '{"resourceType":"Patient","gender":{"x":1},"_birthDate":"x",'
+        '"name":[{"given":[{"a":1}]}]}',
+        profile: 'Observation',
+      );
+      const gender =
+          'This property must be a simple value, not an Object (gender at '
+          'Patient.gender)';
+      const birthDate =
+          'This property must be an object, not a Primitive property '
+          '(birthDate at Patient.birthDate)';
+      const given =
+          'This property must be a simple value, not an Object (given at '
+          'Patient.name[0].given)';
+      const wrong =
+          "Specified profile type was 'Observation' in profile "
+          "'http://hl7.org/fhir/StructureDefinition/Observation|4.3.0', "
+          "but found type 'Patient'";
+      expect(found.map((e) => e.$2).toSet(), {
+        gender,
+        birthDate,
+        given,
+        wrong,
+      });
+    });
+    test('a null is no simple value', () async {
+      expect(
+        await errors(
+          '{"resourceType":"Patient","gender":null}',
+          profile: 'Observation',
+        ),
+        [
+          (
+            'Patient.gender',
+            'This property must be a simple value, not a Null (gender at '
+                'Patient.gender)',
+          ),
+          (
+            'Patient',
+            "Specified profile type was 'Observation' in profile "
+                "'http://hl7.org/fhir/StructureDefinition/Observation|4.3.0', "
+                "but found type 'Patient'",
+          ),
+        ],
+      );
+    });
+  });
+}
