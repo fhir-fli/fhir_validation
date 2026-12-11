@@ -24,9 +24,17 @@
   primitive value must be a string"); the value is then checked as its
   text. A boolean that is not true or false gets HL7's "Boolean values
   must be 'true' or 'false'" in place of "Invalid value for primitive
-  type: boolean". HL7 validator suite (fhir-test-cases 876e36e): three
-  cases now give HL7's messages exactly (group-choice-bad3-json,
-  cs-order-prop-r4, cs-order-prop-r5); verdicts unchanged.
+  type: boolean". Quoted text is read back as a number only in the
+  number type's own form (its regex), so " 5" or "0x10" is still reported.
+- A blank primitive is checked as HL7's checkPrimitive checks it: empty is
+  "value cannot be empty", only whitespace an information message, either
+  allowed with an id or extensions; a required binding adds "No code
+  provided, and a code is required from the value set"; nothing else of
+  the value is checked. Tests from validator_cli 7.0.10's own output.
+- HL7 validator suite (fhir-test-cases 876e36e): four cases now give
+  HL7's messages exactly (group-choice-bad3-json, cs-order-prop-r4,
+  cs-order-prop-r5, bundle-bad-empty); verdicts unchanged
+  (tool/hl7_test_cases/run-876e36e-malformed.tsv).
 - Fuzzing after the fixes: 10,931 and 7,144 mutated cases with nothing
   thrown. A case that ends the process was not recorded by those runs.
 - Known, not fixed here: an extension whose valueCodeableConcept holds an

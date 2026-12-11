@@ -199,4 +199,57 @@ void main() {
       ),
     );
   });
+
+  group('blank values and quoted numbers, as HL7 validator_cli 7.0.10 '
+      'reports them (errors only; ele-1 aside)', () {
+    // Each expected list is HL7's output for the same Patient, run with
+    // -version 4.0.1 -tx n/a; its ele-1 errors (FHIRPath over its own
+    // element tree) are left out here.
+    Future<List<String>> own(Map<String, dynamic> patient) async => [
+      for (final e in await errors(jsonEncode(patient)))
+        if (!e.contains('ele-1')) e,
+    ];
+
+    test('an empty boolean', () async {
+      expect(await own({'resourceType': 'Patient', 'active': ''}), [
+        'Error parsing JSON: the primitive value must be a boolean',
+        'value cannot be empty',
+      ]);
+    });
+    test('a boolean of only whitespace: a type error, then a hint', () async {
+      expect(await own({'resourceType': 'Patient', 'active': '  '}), [
+        'Error parsing JSON: the primitive value must be a boolean',
+      ]);
+    });
+    test('an empty code with a required binding', () async {
+      expect(await own({'resourceType': 'Patient', 'gender': ''}), [
+        'value cannot be empty',
+        'No code provided, and a code is required from the value set',
+      ]);
+    });
+    test('an empty date', () async {
+      expect(await own({'resourceType': 'Patient', 'birthDate': ''}), [
+        'value cannot be empty',
+      ]);
+    });
+    test('a quoted integer in its own form', () async {
+      expect(
+        await own({'resourceType': 'Patient', 'multipleBirthInteger': '5'}),
+        ['Error parsing JSON: the primitive value must be a number'],
+      );
+    });
+    test('a quoted integer that is not one: the value is still checked '
+        '(HL7: "The value \' 5\' is not a valid integer")', () async {
+      final r = await own({
+        'resourceType': 'Patient',
+        'multipleBirthInteger': ' 5',
+      });
+      expect(
+        r.first,
+        'Error parsing JSON: the primitive value must be a '
+        'number',
+      );
+      expect(r, hasLength(greaterThan(1)));
+    });
+  });
 }

@@ -942,7 +942,9 @@ class _Walker {
         element,
         type,
         item,
-        value: structure ? _asJsonTypeOf(element, type, item) : item.value,
+        value:
+            structure ? await _asJsonTypeOf(element, type, item) : item.value,
+        hasPartner: hasPartner(index),
       );
     }
     // fixed[x] and pattern[x] on each value, with the id and extensions its
@@ -988,8 +990,14 @@ class _Walker {
   /// integer, unsignedInt, positiveInt and decimal a JSON number (_NUMBER),
   /// any other a JSON string (_STRING). HL7 then takes the value as its
   /// text (p.asString()) and checks that; so is it here, read back as the
-  /// type the primitive wants where it can be.
-  Object? _asJsonTypeOf(ElementNode element, String type, LiteralNode node) {
+  /// type the primitive wants when the text is that type's own form (the
+  /// regex on its definition's `value`, as `integer.value` gives it), and
+  /// kept as text otherwise, so the checks on the value report it.
+  Future<Object?> _asJsonTypeOf(
+    ElementNode element,
+    String type,
+    LiteralNode node,
+  ) async {
     final value = node.value;
     final fhirType = _fhirTypeOf(element, type);
     final String? wanted;
@@ -1018,9 +1026,22 @@ class _Walker {
         'false' => false,
         _ => text,
       },
-      'number' => num.tryParse(text) ?? text,
+      'number' => await _numberIn(fhirType, text) ?? text,
       _ => text,
     };
+  }
+
+  /// [text] as a number when it is [fhirType]'s own form: the regex on
+  /// the type's `value` element. Dart's num.tryParse also takes " 5",
+  /// "+5" and "0x10", which the type does not.
+  Future<num?> _numberIn(String fhirType, String text) async {
+    final definitions = await definitionsOf(fhirType);
+    final valueElement = definitions?.elements['$fhirType.value'];
+    final regex =
+        (valueElement == null ? null : _regexOf(valueElement, null)) ??
+        _numberRegexes[fhirType];
+    if (regex == null || !_fullMatch(regex, text)) return null;
+    return num.tryParse(text);
   }
 
   Future<void> _checkLiteral(
@@ -1029,8 +1050,40 @@ class _Walker {
     String type,
     LiteralNode node, {
     required Object? value,
+    bool hasPartner = false,
   }) async {
     final primitive = _primitiveName(type);
+    if (value is String && value.runes.every(_isJavaWhitespace)) {
+      // HL7's checkPrimitive on a blank value (isBlank): an empty one is
+      // an error (TYPE_SPECIFIC_CHECKS_DT_PRIMITIVE_NOTEMPTY), one of only
+      // whitespace a hint (_WS_OTHER, JSON being neither XML nor RDF),
+      // either allowed when the value has an id or extensions; a required
+      // binding wants a code (Terminology_TX_Code_ValueSet_MISSING). Then
+      // it checks nothing else of the value.
+      if (_does(InstanceCheck.structure) && !hasPartner) {
+        if (value.isEmpty) {
+          results.addResult(node, 'value cannot be empty', Severity.error);
+        } else {
+          results.addResult(
+            node,
+            'This value contains only whitespace. Handling whitespace is '
+            'tricky if this resource is represented in XML/RDF due to '
+            'schema rules about whitespace, so this is not an error, but it '
+            'is not recommended if it can be avoided',
+            Severity.information,
+          );
+        }
+      }
+      if (_does(InstanceCheck.bindings) &&
+          element.binding?.strength == 'required') {
+        results.addResult(
+          node,
+          'No code provided, and a code is required from the value set',
+          Severity.error,
+        );
+      }
+      return;
+    }
     if (_does(InstanceCheck.structure)) {
       if (primitive == 'boolean' && value is! bool) {
         // HL7's checkPrimitive: TYPE_SPECIFIC_CHECKS_DT_BOOLEAN_VALUE on
@@ -3055,6 +3108,16 @@ String _asciiWhitespace(String regex) {
 /// (StructureDefinition-date.json, -dateTime.json, -instant.json, -time.json,
 /// hl7.fhir.r4b.core#4.3.0, the `regex` extension on `<type>.value`), used
 /// when the type's definition is not in the cache.
+/// The number types' regexes, from hl7.fhir.r4b.core#4.3.0
+/// (StructureDefinition-integer.json and the others, on `<type>.value`),
+/// for when the type's definition is not in the cache.
+const _numberRegexes = {
+  'integer': '-?([0]|([1-9][0-9]*))',
+  'decimal': r'-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?',
+  'unsignedInt': '[0]|([1-9][0-9]*)',
+  'positiveInt': '[1-9][0-9]*',
+};
+
 const _dateRegexes = {
   'date':
       '([0-9]([0-9]([0-9][1-9]|[1-9]0)|[1-9]00)|[1-9]000)(-(0[1-9]|1[0-2])'
@@ -3157,3 +3220,18 @@ const _buildExtensions = {
 class _Engine {
   Future<FHIRPathEngine>? engine;
 }
+
+/// Java's Character.isWhitespace, which commons-lang StringUtils.isBlank
+/// reads (HL7's checkPrimitive): the Unicode space, line and paragraph
+/// separators but the no-break spaces (U+00A0, U+2007, U+202F), and tab,
+/// line feed, U+000B, form feed, carriage return and U+001C to U+001F.
+bool _isJavaWhitespace(int c) =>
+    (c >= 0x09 && c <= 0x0D) ||
+    (c >= 0x1C && c <= 0x20) ||
+    c == 0x1680 ||
+    (c >= 0x2000 && c <= 0x2006) ||
+    (c >= 0x2008 && c <= 0x200A) ||
+    c == 0x2028 ||
+    c == 0x2029 ||
+    c == 0x205F ||
+    c == 0x3000;

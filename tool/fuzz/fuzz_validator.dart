@@ -158,7 +158,8 @@ Future<void> main(List<String> argv) async {
   progress
     ..writeStringSync('done\t$cases\t$kept\t${groups.length}\n')
     ..flushSync();
-  current.deleteSync();
+  // A run with no cases (fuzz.sh's last, recording a died case) has none.
+  if (current.existsSync()) current.deleteSync();
   findings.closeSync();
   progress.closeSync();
   exit(0);
@@ -363,9 +364,11 @@ String _mutateJson(String text, Random random) {
 
 /// [json] as text. A number past a double's range (1e999 made by a text
 /// mutation) decodes to infinity, which JSON cannot hold: written as the
-/// largest double instead.
-String _encode(Object? json) =>
-    JsonEncoder((o) => o is double ? double.maxFinite : o).convert(json);
+/// largest double of its sign instead.
+String _encode(Object? json) => JsonEncoder(
+  (o) =>
+      o is double ? (o.isNegative ? -double.maxFinite : double.maxFinite) : o,
+).convert(json);
 
 const _resourceTypes = [
   'Patient',
