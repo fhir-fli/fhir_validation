@@ -2009,7 +2009,16 @@ class _Walker {
     final coded = [
       for (final c in codings)
         if (_property(c, 'code') case final String code)
-          (c, _property(c, 'system') as String?, code),
+          (
+            c,
+            // A system that is not a string is reported as a primitive of
+            // the wrong JSON type; for the binding it is no system.
+            switch (_property(c, 'system')) {
+              final String system => system,
+              _ => null,
+            },
+            code,
+          ),
     ];
     if (coded.isEmpty) {
       if (type != 'CodeableConcept') return;

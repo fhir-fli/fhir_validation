@@ -1,0 +1,120 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:fhir_node/fhir_node.dart';
+import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
+import 'package:fhir_validation/fhir_validation.dart';
+import 'package:test/test.dart';
+
+/// Inputs the mutation fuzzer (tool/fuzz/fuzz_validator.dart) made the
+/// validator throw on, 2026-12-10. A validator reports bad input; it does
+/// not fail on it. Each is reported here as HL7's JsonParser reports it
+/// (hapifhir/org.hl7.fhir.core bb1f1d6b: org.hl7.fhir.utilities
+/// json.parser.JsonParser, org.hl7.fhir.r5 elementmodel.JsonParser).
+void main() {
+  final cache = CanonicalResourceCache();
+  for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
+    cache.see(
+      JsonNode.resource(
+        fhirJsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+      ),
+    );
+  }
+  const engine = FhirValidationEngine(r4Validation);
+
+  Future<List<String>> errors(String text) async {
+    final r = await engine.validateFhirString(
+      structureToValidate: text,
+      resourceCache: cache,
+    );
+    return [
+      for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+        d.diagnostics,
+    ];
+  }
+
+  const wrongType = 'RESOURCETYPE_PROPERTY_WRONG_TYPE';
+  test('a resourceType that is not a string ($wrongType)', () async {
+    for (final (value, name) in [
+      (1.5, 'Number'),
+      ({'a': 1}, 'Object'),
+      (['Patient'], 'Array'),
+      (true, 'Boolean'),
+    ]) {
+      expect(
+        await errors(jsonEncode({'resourceType': value})),
+        [
+          "The JSON element 'resourceType' has the wrong JSON type: $name",
+        ],
+      );
+    }
+  });
+
+  test('JSON that is not an object (parseSource)', () async {
+    const start =
+        'Failed to parse resource JSON: Unexpected content at start of JSON:';
+    expect(await errors('["Patient"]'), ['$start OpenArray']);
+    expect(await errors('"Patient"'), ['$start String']);
+  });
+
+  group('nesting (MAX_JSON_DEPTH, 500)', () {
+    // parseDepth counts each object and array, the resource itself 1.
+    String arrays(int depth) {
+      Object? inner = <Object?>[];
+      for (var i = 2; i < depth; i++) {
+        inner = [inner];
+      }
+      return jsonEncode({'resourceType': 'Patient', 'x': inner});
+    }
+
+    // Extensions inside extensions, which the validator walks into: each
+    // adds an array and an object.
+    String extensions(int depth) {
+      Object? inner = {'url': 'http://example.org/x', 'valueString': 'x'};
+      for (var d = 3; d + 2 <= depth; d += 2) {
+        inner = {
+          'url': 'http://example.org/x',
+          'extension': [inner],
+        };
+      }
+      return jsonEncode({
+        'resourceType': 'Patient',
+        'extension': [inner],
+      });
+    }
+
+    const refused =
+        'Failed to parse resource JSON: Exceeded maximum JSON nesting depth '
+        'of 500';
+    test('501 deep is refused, 500 is not', () async {
+      expect(await errors(arrays(501)), [refused]);
+      expect(await errors(arrays(500)), isNot(contains(refused)));
+    });
+    test('far past it is refused, not a stack overflow', () async {
+      expect(await errors(extensions(3001)), [refused]);
+    });
+    test('extensions 499 deep are validated without failing', () async {
+      expect(await errors(extensions(499)), isNot(contains(refused)));
+    });
+  });
+
+  test('a Coding.system that is not a string, in a bound code', () async {
+    // Observation.status is a code; Observation.category a bound
+    // CodeableConcept, here with a number for its system.
+    final r = await errors(
+      jsonEncode({
+        'resourceType': 'Observation',
+        'status': 'final',
+        'code': {'text': 'x'},
+        'category': [
+          {
+            'coding': [
+              {'system': 12, 'code': 'vital-signs'},
+            ],
+          },
+        ],
+      }),
+    );
+    expect(r, isNotEmpty);
+  });
+}

@@ -1,5 +1,23 @@
 # fhir_validation
 
+## [0.13.17]
+
+- Malformed input is reported, never thrown. Found by a new mutation
+  fuzzer, tool/fuzz/fuzz_validator.dart (HL7's R4 examples mutated, against
+  hl7.fhir.r4b.core#4.3.0), each with a test in
+  test/malformed_input_test.dart, in HL7's JsonParser words
+  (hapifhir/org.hl7.fhir.core bb1f1d6b):
+  - a resourceType that is not a string: "The JSON element
+    'resourceType' has the wrong JSON type: Number" (and Object, Array,
+    Boolean); it threw a TypeError;
+  - JSON that is not an object: "Unexpected content at start of JSON:
+    OpenArray"; it threw a TypeError;
+  - objects and arrays nested more than 500 deep: "Exceeded maximum JSON
+    nesting depth of 500" (HL7's MAX_JSON_DEPTH); it overflowed the stack;
+  - a Coding.system, or an extension url in a fixed value, that is not a
+    string; it threw a TypeError.
+- After the fixes, 10,931 mutated cases ran without a finding.
+
 ## [0.13.16]
 
 - A slicing discriminator is read through the definitions as HL7's
