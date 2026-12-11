@@ -469,6 +469,15 @@ FhirNode _asResource(ValidationModel<FhirNode> model, Node node) {
   final cached = _built[node];
   if (cached != null) return cached;
   final json = _nodeToMap(node) as Map<String, dynamic>;
+  // The resource validated is read as the type of its definition (its
+  // path, set by the engine's parse), which a resourceDefinition may make
+  // another than its resourceType's (HL7's JsonParser.parse, name =
+  // sd.getType()).
+  if (node.parent == null &&
+      json['resourceType'] is String &&
+      json['resourceType'] != node.path) {
+    json['resourceType'] = node.path;
+  }
   FhirNode built;
   try {
     built = model.fromJson(json);

@@ -181,7 +181,7 @@ Future<void> walkResource({
   results,
   checks,
   allowExamples: allowExamples,
-).resource(node, structureDefinition: structureDefinition);
+).resource(node, structureDefinition: structureDefinition, root: true);
 
 class _Walker {
   _Walker(
@@ -277,10 +277,18 @@ class _Walker {
     null => null,
   };
 
+  /// Checks resource [node]: the resource validated when [root], else one
+  /// held inside it.
   Future<void> resource(
     ObjectNode node, {
     FhirNode? structureDefinition,
+    bool root = false,
   }) async {
+    // HL7's JsonParser.parse reads resourceDefinition, before resourceType,
+    // for the resource validated only; parseResource, for each resource
+    // inside it, never reads it, so InstanceValidator.start sees none.
+    final (named, resourceDefinition) =
+        root ? await _resourceDefinition(node) : (null, null);
     final type = _property(node, 'resourceType');
     if (type is! String) {
       if (_does(InstanceCheck.structure)) {
@@ -300,10 +308,20 @@ class _Walker {
       }
       return;
     }
+    // HL7's JsonParser.parse: a resourceDefinition names the definition
+    // the resource is read with (an additional resource, one FHIR does not
+    // define), in place of its resourceType's, and the type it is read as
+    // (name = sd.getType()).
+    final definition =
+        structureDefinition ??
+        named ??
+        await cache.getStructureDefinition(typeCodeCanonical(type));
     final definitions =
-        structureDefinition == null
+        structureDefinition == null && named == null
             ? await definitionsOf(type)
-            : Definitions.of(structureDefinition);
+            : definition == null
+            ? null
+            : Definitions.of(definition);
     if (definitions == null) {
       if (_does(InstanceCheck.structure)) {
         _error(
@@ -314,16 +332,219 @@ class _Walker {
       }
       return;
     }
+    final readAs = switch (named?.getChildByName('type')?.primitiveValue) {
+      final String t => t,
+      _ => type,
+    };
+    // HL7's validateResource, "special case: we have a bundle, and the
+    // profile is not for a bundle. We'll try the first entry instead"
+    // (typeMatchesDefn, getFirstEntry): only that entry's resource is then
+    // checked, against the profile.
+    if (structureDefinition != null &&
+        readAs == 'Bundle' &&
+        !_typeMatches('Bundle', structureDefinition)) {
+      final entries = node.getPropertyNode('entry');
+      final entry =
+          entries is ArrayNode && entries.children.isNotEmpty
+              ? entries.children.first
+              : null;
+      final first =
+          entry is ObjectNode ? entry.getPropertyNode('resource') : null;
+      final firstType =
+          first is ObjectNode ? _property(first, 'resourceType') : null;
+      if (entry is ObjectNode &&
+          first is ObjectNode &&
+          firstType is String &&
+          _typeMatches(firstType, structureDefinition)) {
+        // getFirstEntry pushes the resource onto the Bundle's node stack,
+        // so it is also Bundle.entry.resource (an extension context).
+        final bundle = _logical[node] ??= LogicalPaths({readAs});
+        final inEntry =
+            _logical[entry] ??= LogicalPaths.under(
+              bundle,
+              tail: 'entry',
+              steps: const ['entry'],
+              own: const {'BackboneElement'},
+            );
+        _logical[first] ??= LogicalPaths.under(
+          inEntry,
+          tail: 'resource',
+          steps: const ['resource'],
+          own: {firstType},
+        );
+        await resource(first, structureDefinition: structureDefinition);
+        return;
+      }
+    }
+    // HL7's validateResource: a profile for another type than the one the
+    // resource is read as is reported (VALIDATION_VAL_PROFILE_WRONGTYPE,
+    // checkResourceName: its type, or the type's last url segment) and
+    // nothing else is checked against it (start is not called).
+    if (structureDefinition?.getChildByName('type')?.primitiveValue
+        case final String profileType
+        when readAs != profileType &&
+            readAs != profileType.substring(profileType.lastIndexOf('/') + 1)) {
+      if (_does(InstanceCheck.structure)) {
+        _error(
+          node,
+          "Specified profile type was '$profileType' in profile "
+          "'${structureDefinitionUrl(structureDefinition!)}', but found type "
+          "'$readAs'",
+          null,
+        );
+      }
+      return;
+    }
+    if (definition != null && _does(InstanceCheck.structure)) {
+      await _checkAdditionalResource(node, definition, resourceDefinition);
+    }
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
     // checked
     if (definitions.hasSnapshot) {
-      await object(node, definitions, type, isResource: true);
-      await rootConstraints(node, definitions, type);
+      await object(node, definitions, readAs, isResource: true);
+      await rootConstraints(node, definitions, readAs);
     } else {
       _noSnapshot(node, definitions.url);
     }
     await _declaredProfiles(node, definitions);
+  }
+
+  /// HL7's InstanceValidator.typeMatchesDefn: whether a resource of type
+  /// [name] is one [definition] is for. A logical model's type, name or
+  /// id; otherwise its type, read as a regular expression.
+  bool _typeMatches(String name, FhirNode definition) {
+    String? child(String n) => switch (definition
+        .getChildByName(n)
+        ?.primitiveValue) {
+      final String v => v,
+      _ => null,
+    };
+    final type = child('type');
+    if (child('kind') == 'logical') {
+      return name == type || name == child('name') || name == child('id');
+    }
+    if (type == null) return false;
+    try {
+      return RegExp('^(?:$type)\$').hasMatch(name);
+    } on FormatException {
+      return name == type;
+    }
+  }
+
+  /// [node]'s resourceDefinition, as HL7's JsonParser.parse reads it: the
+  /// StructureDefinition it names, when it is a string that names one
+  /// (RESOURCEDEFINITION_PROPERTY_WRONG_TYPE and _UNKNOWN when not), and
+  /// its text: a number, boolean or null as written, as HL7's
+  /// JsonObject.asString gives it, and none for an object or array.
+  Future<(FhirNode?, String?)> _resourceDefinition(ObjectNode node) async {
+    final value = node.getPropertyNode('resourceDefinition');
+    if (value == null) return (null, null);
+    if (value case LiteralNode(value: final String url)) {
+      final found = await cache.getStructureDefinition(url);
+      if (found == null && _does(InstanceCheck.structure)) {
+        _error(node, resourceDefinitionUnknown(url), null);
+      }
+      return (found, url);
+    }
+    if (_does(InstanceCheck.structure)) {
+      _error(
+        node,
+        resourceDefinitionWrongType(switch (value) {
+          LiteralNode(:final value) => jsonTypeName(value),
+          ArrayNode() => 'Array',
+          _ => 'Object',
+        }),
+        null,
+      );
+    }
+    return (
+      null,
+      switch (value) {
+        LiteralNode(:final value, :final raw) => raw ?? '$value',
+        _ => null,
+      },
+    );
+  }
+
+  /// HL7's InstanceValidator.start (hapifhir/org.hl7.fhir.core bb1f1d6b):
+  /// the definition the resource is checked against, followed back through
+  /// the profiles it constrains to the resource it specialises
+  /// (getResourceSpecialization), says whether the resource is an
+  /// additional resource (the tools extension additional-resource). One
+  /// must have that definition's versioned url as its resourceDefinition
+  /// (VALIDATION_ADDITIONAL_RESOURCE_ABSENT, _WRONG); any other should
+  /// have none (VALIDATION_ADDITIONAL_RESOURCE_NO_WRONG, and _NO as a
+  /// warning).
+  Future<void> _checkAdditionalResource(
+    ObjectNode node,
+    FhirNode definition,
+    String? resourceDefinition,
+  ) async {
+    var specialization = definition;
+    final visited = <String?>{};
+    for (
+      FhirNode? sd = definition;
+      sd != null &&
+          sd.getChildByName('derivation')?.primitiveValue == 'constraint' &&
+          visited.add(structureDefinitionUrl(sd));
+    ) {
+      final base = sd.getChildByName('baseDefinition')?.primitiveValue;
+      if (base == null) break;
+      sd = await cache.getStructureDefinition(base);
+      if (sd == null) {
+        specialization = definition;
+        break;
+      }
+      specialization = sd;
+    }
+    final url = structureDefinitionUrl(specialization);
+    final additional =
+        specialization
+            .getChildrenByName('extension')
+            .any(
+              (e) =>
+                  e.getChildByName('url')?.primitiveValue ==
+                      _additionalResource &&
+                  e.getChildByName('value')?.primitiveValue == 'true',
+            ) &&
+        specialization.getChildByName('derivation')?.primitiveValue ==
+            'specialization';
+    final given =
+        resourceDefinition == null || resourceDefinition.isEmpty
+            ? null
+            : resourceDefinition;
+    if (additional) {
+      if (given == null) {
+        _error(
+          node,
+          'This resource is an additional resource, so must have a '
+          "resourceDefinition of '$url'",
+          null,
+        );
+      } else if (given != url) {
+        _error(
+          node,
+          "The value for resourceDefinition of '$given' must be '$url'",
+          null,
+        );
+      }
+    } else if (given != null && given != url) {
+      _error(
+        node,
+        "The value for resourceDefinition of '$given' does not match the "
+        "required value of '$url'. In addition, this is not an additional "
+        "resource, and shouldn't have a resourceDefinition at all",
+        null,
+      );
+    } else if (given != null) {
+      results.addResult(
+        node,
+        'This resource is not an additional resource, so should not have a '
+        "resourceDefinition of '$given'",
+        Severity.warning,
+      );
+    }
   }
 
   /// The profiles [node] claims in `meta.profile`, each checked as HL7's
@@ -423,8 +644,13 @@ class _Walker {
       _error(node, 'Object must have some content', definitions.url);
     }
     if (isResource) {
+      // The type the resource is read as: its resourceType's or, for the
+      // resource validated, that of the definition its resourceDefinition
+      // names (HL7's JsonParser.parse, name = sd.getType()). A resource
+      // tested against a slice's profile keeps its own.
       final type = _property(node, 'resourceType');
-      final path = type is String ? type : definitionPath;
+      final path =
+          identical(node, root) || type is! String ? definitionPath : type;
       _logical[node] = _logical[node]?.adding(path) ?? LogicalPaths({path});
     } else {
       _logical[node] ??= LogicalPaths({definitionPath});
@@ -451,8 +677,13 @@ class _Walker {
     for (final property in node.children) {
       final key = property.key?.value;
       if (key == null) continue;
-      // A resource's own resourceType, which no element definition lists.
-      if (isResource && key == 'resourceType') continue;
+      // A resource's own resourceType, and the resourceDefinition of an
+      // additional resource, which no element definition lists (HL7's
+      // JsonParser.checkNotProcessed).
+      if (isResource &&
+          (key == 'resourceType' || key == 'resourceDefinition')) {
+        continue;
+      }
       final name = key.startsWith('_') ? key.substring(1) : key;
       var found = false;
       for (var g = 0; g < groups.length && !found; g++) {
@@ -3250,3 +3481,7 @@ bool _isJavaWhitespace(int c) =>
 
 /// How many paths an extension-context message lists.
 const int _listedPaths = 100000;
+
+/// HL7's ExtensionDefinitions.EXT_ADDITIONAL_RESOURCE.
+const _additionalResource =
+    'http://hl7.org/fhir/tools/StructureDefinition/additional-resource';

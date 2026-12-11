@@ -119,19 +119,6 @@ class FhirValidationEngine {
         Severity.error,
       );
     }
-    final resourceType = structureToValidate['resourceType'];
-    // HL7's JsonParser: RESOURCETYPE_PROPERTY_WRONG_TYPE (fatal there) for
-    // a resourceType present with any JSON type but a string, null
-    // included: HL7's rt is then a JsonNull, not absent.
-    if (structureToValidate.containsKey('resourceType') &&
-        resourceType is! String) {
-      return results..addResult(
-        null,
-        resourceTypeWrongType(jsonTypeName(resourceType)),
-        Severity.error,
-      );
-    }
-    final type = resourceType as String?;
     // Every StructureDefinition is read with its snapshot: one held as a
     // differential only gets one generated, as HL7's validator does
     // (snapshot_cache.dart).
@@ -139,17 +126,61 @@ class FhirValidationEngine {
       resourceCache ?? CanonicalResourceCache(client: client),
       model,
     );
+    final resourceType = structureToValidate['resourceType'];
+    final resourceDefinition = structureToValidate['resourceDefinition'];
+    // HL7's JsonParser.parse reads resourceDefinition before resourceType:
+    // when the resourceType stops the walk, its problems are still told
+    // (the walker tells them otherwise).
+    Future<void> resourceDefinitionProblems() async {
+      if (!structureToValidate.containsKey('resourceDefinition')) return;
+      if (resourceDefinition is! String) {
+        results.addResult(
+          null,
+          resourceDefinitionWrongType(jsonTypeName(resourceDefinition)),
+          Severity.error,
+        );
+      } else if (await cache.getStructureDefinition(resourceDefinition) ==
+          null) {
+        results.addResult(
+          null,
+          resourceDefinitionUnknown(resourceDefinition),
+          Severity.error,
+        );
+      }
+    }
 
+    // HL7's JsonParser: RESOURCETYPE_PROPERTY_WRONG_TYPE (fatal there) for
+    // a resourceType present with any JSON type but a string, null
+    // included: HL7's rt is then a JsonNull, not absent.
+    if (structureToValidate.containsKey('resourceType') &&
+        resourceType is! String) {
+      await resourceDefinitionProblems();
+      return results..addResult(
+        null,
+        resourceTypeWrongType(jsonTypeName(resourceType)),
+        Severity.error,
+      );
+    }
+    final type = resourceType as String?;
     if (type == null) {
+      await resourceDefinitionProblems();
       return results
         ..addResult(null, 'ResourceType is missing', Severity.error);
     }
 
     // Fetch or use provided StructureDefinition, at the canonical the
     // resource type names (typeCodeCanonical has the spec rule).
+    // HL7's JsonParser.parse: the definition a resourceDefinition names,
+    // when it names one, else its resourceType's (the walker reports a
+    // resourceDefinition it cannot use).
+    final named =
+        resourceDefinition is String
+            ? await cache.getStructureDefinition(resourceDefinition)
+            : null;
     final sd =
         structureDefinition == null
-            ? await cache.getStructureDefinition(typeCodeCanonical(type))
+            ? named ??
+                await cache.getStructureDefinition(typeCodeCanonical(type))
             : await cache.withSnapshot(structureDefinition);
 
     if (sd == null) {
@@ -164,7 +195,13 @@ class FhirValidationEngine {
     return _evaluateResource(
       source: source ?? jsonEncode(structureToValidate),
       structureDefinition: sd,
-      type: type,
+      // HL7's JsonParser.parse: the resource is read as the type of the
+      // definition its resourceDefinition names, when it names one (name =
+      // sd.getType()), whatever profile it is then checked against.
+      type: switch (named?.getChildByName('type')?.primitiveValue) {
+        final String t => t,
+        _ => type,
+      },
       resourceCache: cache,
     );
   }
