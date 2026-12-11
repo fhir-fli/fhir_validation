@@ -344,18 +344,34 @@ class _Walker {
         readAs == 'Bundle' &&
         !_typeMatches('Bundle', structureDefinition)) {
       final entries = node.getPropertyNode('entry');
-      final first =
+      final entry =
           entries is ArrayNode && entries.children.isNotEmpty
-              ? switch (entries.children.first) {
-                final ObjectNode entry => entry.getPropertyNode('resource'),
-                _ => null,
-              }
+              ? entries.children.first
               : null;
+      final first =
+          entry is ObjectNode ? entry.getPropertyNode('resource') : null;
       final firstType =
           first is ObjectNode ? _property(first, 'resourceType') : null;
-      if (first is ObjectNode &&
+      if (entry is ObjectNode &&
+          first is ObjectNode &&
           firstType is String &&
           _typeMatches(firstType, structureDefinition)) {
+        // getFirstEntry pushes the resource onto the Bundle's node stack,
+        // so it is also Bundle.entry.resource (an extension context).
+        final bundle = _logical[node] ??= LogicalPaths({readAs});
+        final inEntry =
+            _logical[entry] ??= LogicalPaths.under(
+              bundle,
+              tail: 'entry',
+              steps: const ['entry'],
+              own: const {'BackboneElement'},
+            );
+        _logical[first] ??= LogicalPaths.under(
+          inEntry,
+          tail: 'resource',
+          steps: const ['resource'],
+          own: {firstType},
+        );
         await resource(first, structureDefinition: structureDefinition);
         return;
       }

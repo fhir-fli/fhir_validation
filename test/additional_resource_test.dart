@@ -265,6 +265,50 @@ void main() {
         ],
       );
     });
+    test('a Bundle: its first entry keeps its place in the Bundle', () async {
+      // HL7's getFirstEntry pushes the entry's resource onto the Bundle's
+      // node stack, so an extension whose context is
+      // Bundle.entry.resource is allowed on it (validator_cli 7.0.10: no
+      // issue; the same Patient alone is refused that extension).
+      const url = 'http://example.org/StructureDefinition/on-entry';
+      final extension = fixture('Extension');
+      cache.see(
+        JsonNode.resource(
+          {
+            ...extension,
+            'id': 'on-entry',
+            'url': url,
+            'name': 'OnEntry',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Extension',
+            'context': [
+              {'type': 'element', 'expression': 'Bundle.entry.resource'},
+            ],
+          }..remove('differential'),
+        ),
+      );
+      final r = await engine.validateFhirMap(
+        structureToValidate: {
+          'resourceType': 'Bundle',
+          'entry': [
+            {
+              'resource': {
+                'resourceType': 'Patient',
+                'extension': [
+                  {'url': url, 'valueString': 'a'},
+                ],
+              },
+            },
+          ],
+        },
+        resourceCache: cache,
+        structureDefinition: await cache.getStructureDefinition(
+          'http://hl7.org/fhir/StructureDefinition/Patient',
+        ),
+      );
+      expect(r.toJson()['error'], isEmpty);
+    });
     test('a Bundle whose first entry is another type', () async {
       const wrong =
           "Specified profile type was 'Patient' in profile "
