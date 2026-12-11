@@ -1809,7 +1809,7 @@ class _Walker {
             ok = true;
           } else if (profile == null &&
               await _hasElementName([
-                ...logical.where(_couldBeElementName(en)),
+                ...logical.where(couldBeElementName(en)),
                 ...extras,
               ], en)) {
             ok = true;
@@ -1886,8 +1886,9 @@ class _Walker {
       final version = definition.getChildByName('version')?.primitiveValue;
       final named = version == null ? url : '$url v$version';
       // HL7 lists every path, and ran out of memory building them for an
-      // element 14 choices deep (logical_paths.dart); past
-      // [_listedPaths] they are counted, not listed.
+      // element 14 choices deep (logical_paths.dart). Past [_listedPaths]
+      // the list says "more than 100000 paths" in place of them. The limit
+      // is this package's; HL7 has none.
       final listed = logical.listed(_listedPaths);
       final plist = [
         if (listed != null) ...listed else 'more than $_listedPaths paths',
@@ -1983,43 +1984,6 @@ class _Walker {
   /// hasElementName: [elementName] is one of [paths], a choice `x[x]`
   /// matching `x.ofType(T)`, or a recursion: a path that runs on past an
   /// element with a content reference, repeating that element's name.
-  /// Whether a path whose parts begin with those given can be one
-  /// [_hasElementName] finds [elementName] in, the parts given being the
-  /// whole path or not: it reads the parts as it does, and a path it has
-  /// matched every name part of goes on only with parts that are the
-  /// element's last name (its recursive-element case). May accept a path
-  /// it does not find the name in; never refuses one it does.
-  static bool Function(List<String>) _couldBeElementName(String elementName) {
-    final nameParts = elementName.split('.');
-    final name = nameParts.last;
-    return (pathParts) {
-      var pi = 0;
-      var ni = 0;
-      while (pi < pathParts.length && ni < nameParts.length) {
-        final pathPart = pathParts[pi];
-        final namePart = nameParts[ni];
-        if (pathPart != namePart) {
-          if (!namePart.endsWith('[x]') ||
-              pathPart != namePart.substring(0, namePart.length - 3)) {
-            return false;
-          }
-          // Its ofType(...) part may be the next one added.
-          if (pi == pathParts.length - 1) return true;
-          if (!pathParts[pi + 1].startsWith('ofType(')) return false;
-          pi++;
-        }
-        pi++;
-        ni++;
-      }
-      if (ni == nameParts.length && pi < pathParts.length) {
-        for (var i = nameParts.length; i < pathParts.length; i++) {
-          if (pathParts[i] != name) return false;
-        }
-      }
-      return true;
-    };
-  }
-
   Future<bool> _hasElementName(List<String> paths, String elementName) async {
     final nameParts = elementName.split('.');
     for (final path in paths) {
@@ -3285,4 +3249,4 @@ bool _isJavaWhitespace(int c) =>
     c == 0x3000;
 
 /// How many paths an extension-context message lists.
-const int _listedPaths = 1000;
+const int _listedPaths = 100000;

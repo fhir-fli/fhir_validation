@@ -99,9 +99,99 @@ void main() {
     });
   });
 
-  test('an extension 30 choices deep is checked against its context', () async {
-    // HL7's validator_cli 7.0.10 ran out of memory on 14 levels; this
-    // package took 20 s on 12 and ran out of memory on 16.
+  test('the element-name filter never refuses a path hasElementName '
+      'finds the name in', () {
+    // HL7's InstanceValidator.hasElementName for one path, with the
+    // element taken to have a content reference (its recursion case on).
+    bool finds(List<String> pathParts, List<String> nameParts) {
+      if (pathParts.join('.') == nameParts.join('.')) return true;
+      var pi = 0;
+      var ni = 0;
+      var mismatch = false;
+      while (pi < pathParts.length && ni < nameParts.length) {
+        final pathPart = pathParts[pi];
+        final namePart = nameParts[ni];
+        if (pathPart != namePart) {
+          if (namePart.endsWith('[x]') &&
+              pathPart == namePart.substring(0, namePart.length - 3) &&
+              pi < pathParts.length - 1 &&
+              pathParts[pi + 1].startsWith('ofType(')) {
+            pi++;
+          } else {
+            mismatch = true;
+          }
+        }
+        pi++;
+        ni++;
+      }
+      if (!mismatch && pi == pathParts.length && ni == nameParts.length) {
+        return true;
+      }
+      if (mismatch) return false;
+      for (var i = nameParts.length; i < pathParts.length; i++) {
+        if (pathParts[i] != nameParts.last) return false;
+      }
+      return true;
+    }
+
+    const vocabulary = [
+      'Questionnaire',
+      'item',
+      'value',
+      'value[x]',
+      'ofType(string)',
+      'valueString',
+      'extension',
+    ];
+    const names = [
+      'Questionnaire.item',
+      'Questionnaire.item.item',
+      'Extension.value[x]',
+      'extension.value[x].extension',
+      'item.value[x]',
+    ];
+    var found = 0;
+    var runOn = 0;
+    void each(List<String> parts) {
+      for (final name in names) {
+        final nameParts = name.split('.');
+        if (!finds(parts, nameParts)) continue;
+        found++;
+        if (parts.length > nameParts.length &&
+            !parts.any((p) => p.startsWith('ofType('))) {
+          runOn++;
+        }
+        final viable = couldBeElementName(name);
+        for (var n = 1; n <= parts.length; n++) {
+          expect(
+            viable(parts.sublist(0, n)),
+            isTrue,
+            reason: '${parts.join('.')} finds $name; refused at $n parts',
+          );
+        }
+      }
+      if (parts.length < 6) {
+        for (final v in vocabulary) {
+          each([...parts, v]);
+        }
+      }
+    }
+
+    each([]);
+    // The instrument finds paths, some running on past the name (the
+    // recursion case).
+    expect(found, greaterThan(0));
+    expect(runOn, greaterThan(0));
+    expect(
+      finds('Questionnaire.item.item.item'.split('.'), [
+        'Questionnaire',
+        'item',
+      ]),
+      isTrue,
+    );
+  });
+
+  group('extension contexts, end to end', () {
     final cache = CanonicalResourceCache();
     for (final f
         in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
@@ -118,7 +208,8 @@ void main() {
               ).readAsStringSync(),
             )
             as Map<String, dynamic>;
-    String define(String name, String context) {
+    // An extension definition with [contexts], each (type, expression).
+    String define(String name, List<(String, String)> contexts) {
       final url = 'http://example.org/StructureDefinition/$name';
       cache.see(
         JsonNode.resource(
@@ -129,7 +220,8 @@ void main() {
             ..['baseDefinition'] =
                 'http://hl7.org/fhir/StructureDefinition/Extension'
             ..['context'] = [
-              {'type': 'element', 'expression': context},
+              for (final (type, expression) in contexts)
+                {'type': type, 'expression': expression},
             ]
             ..remove('differential'),
         ),
@@ -137,12 +229,25 @@ void main() {
       return url;
     }
 
-    final onValue = define('OnValue', 'Extension.value[x]');
-    Map<String, dynamic> nested(int depth) {
-      var x = <String, dynamic>{'url': onValue, 'valueString': 'x'};
+    const engine = FhirValidationEngine(r4Validation);
+    Future<List<String>> errors(Map<String, dynamic> resource) async {
+      final r = await engine.validateFhirMap(
+        structureToValidate: resource,
+        resourceCache: cache,
+      );
+      return [
+        for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+          '${d.path}: ${d.diagnostics}',
+      ];
+    }
+
+    // [url] on a Patient, then inside its own valueCodeableConcept,
+    // [depth] times.
+    Map<String, dynamic> nested(String url, int depth) {
+      var x = <String, dynamic>{'url': url, 'valueString': 'x'};
       for (var i = 0; i < depth; i++) {
         x = {
-          'url': onValue,
+          'url': url,
           'valueCodeableConcept': {
             'extension': [x],
           },
@@ -154,22 +259,76 @@ void main() {
       };
     }
 
-    const engine = FhirValidationEngine(r4Validation);
-    final r = await engine.validateFhirMap(
-      structureToValidate: nested(30),
-      resourceCache: cache,
+    String notAllowed(String url, String element, String allowed) =>
+        'The extension $url v4.3.0 is not allowed to be used at this point '
+        '(this element is [$element]; allowed for this version = $allowed)';
+
+    test('30 choices deep', () async {
+      // HL7's validator_cli 7.0.10 ran out of memory on 14 levels; this
+      // package took 20 s on 12 and ran out of memory on 16.
+      final url = define('OnValue', [('element', 'Extension.value[x]')]);
+      // Allowed on every extension inside a value; not on the Patient's
+      // own, whose element is only Patient.
+      final message = notAllowed(url, 'Patient', 'e:Extension.value[x]');
+      expect(await errors(nested(url, 30)), ['Patient.extension[0]: $message']);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('a context on a base type of the path (checkExtensionContext: the '
+        "path's first part's base types)", () async {
+      // Extension.value[x] is Element.value[x] by Extension's base type.
+      final url = define('OnElementValue', [('element', 'Element.value[x]')]);
+      final message = notAllowed(url, 'Patient', 'e:Element.value[x]');
+      expect(await errors(nested(url, 3)), ['Patient.extension[0]: $message']);
+    });
+
+    test('an extension context names its parent; the url then counts as a '
+        'path for the element contexts after it (plist.add)', () async {
+      final parent = define('Parent', [('element', 'Patient')]);
+      // Its extension context does not name the parent, so the parent's
+      // url joins the list, and its element context, the parent's url,
+      // matches it.
+      final child = define('Child', [
+        ('extension', 'http://example.org/StructureDefinition/Other'),
+        ('element', parent),
+      ]);
+      expect(
+        await errors({
+          'resourceType': 'Patient',
+          'extension': [
+            {
+              'url': parent,
+              'extension': [
+                {'url': child, 'valueString': 'x'},
+              ],
+            },
+          ],
+        }),
+        isEmpty,
+      );
+    });
+
+    test(
+      'a context on a recursive element (hasElementName: a path that '
+      "runs on past a content reference, repeating the element's name)",
+      () async {
+        final url = define('OnItem', [('element', 'Questionnaire.item')]);
+        Map<String, dynamic> item(int depth) => {
+          'linkId': '$depth',
+          'type': 'group',
+          'extension': [
+            {'url': url, 'valueString': 'x'},
+          ],
+          if (depth > 1) 'item': [item(depth - 1)],
+        };
+        expect(
+          await errors({
+            'resourceType': 'Questionnaire',
+            'status': 'draft',
+            'item': [item(4)],
+          }),
+          isEmpty,
+        );
+      },
     );
-    final errors = [
-      for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
-        '${d.path}: ${d.diagnostics}',
-    ];
-    // Allowed on every extension inside a value; not on the Patient's own,
-    // whose element is only Patient.
-    const message =
-        'is not allowed to be used at this point (this element is '
-        '[Patient]; allowed for this version = e:Extension.value[x])';
-    expect(errors, [
-      'Patient.extension[0]: The extension $onValue v4.3.0 $message',
-    ]);
-  }, timeout: const Timeout(Duration(seconds: 60)));
+  });
 }

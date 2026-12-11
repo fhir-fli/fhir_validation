@@ -10,10 +10,12 @@
   took 20 s at 12 and ran out of memory at 16. The paths are now held as
   HL7 builds them (lib/src/validation/logical_paths.dart) and only those
   a context could match are spelled out. Compared with 0.13.17 on 20
-  contexts at 1 to 6 levels, every message is the same but the 12 whose
-  element has more than 1,000 paths, which now give the count in place
-  of the list. 30 levels take about 30 ms. HL7 validator suite
-  (fhir-test-cases 876e36e): unchanged.
+  contexts at 1 to 6 levels, every message and every count of errors is
+  the same, and a second reviewer's differential test of the paths found
+  no difference in about a million checks. An element with more than
+  100,000 paths has "more than 100000 paths" in its message where HL7
+  would list them all; that limit is this package's. 30 levels take about
+  30 ms. HL7 validator suite (fhir-test-cases 876e36e): unchanged.
 - Known, not fixed here: HL7's own 20 MB example Bundle-dataelements.json
   takes 131 s here and 29 s in HL7's validator.
 

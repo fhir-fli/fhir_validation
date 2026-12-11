@@ -124,3 +124,41 @@ class LogicalPaths {
     return all.toList()..sort();
   }
 }
+
+/// Whether a path whose parts begin with those given can be one the
+/// walker's hasElementName (HL7's InstanceValidator.hasElementName) finds
+/// [elementName] in, the parts given being the whole path or not: it
+/// reads the parts as it does, and a path it has
+/// matched every name part of goes on only with parts that are the
+/// element's last name (its recursive-element case). May accept a path
+/// it does not find the name in; never refuses one it does.
+bool Function(List<String>) couldBeElementName(String elementName) {
+  final nameParts = elementName.split('.');
+  final name = nameParts.last;
+  return (pathParts) {
+    var pi = 0;
+    var ni = 0;
+    while (pi < pathParts.length && ni < nameParts.length) {
+      final pathPart = pathParts[pi];
+      final namePart = nameParts[ni];
+      if (pathPart != namePart) {
+        if (!namePart.endsWith('[x]') ||
+            pathPart != namePart.substring(0, namePart.length - 3)) {
+          return false;
+        }
+        // Its ofType(...) part may be the next one added.
+        if (pi == pathParts.length - 1) return true;
+        if (!pathParts[pi + 1].startsWith('ofType(')) return false;
+        pi++;
+      }
+      pi++;
+      ni++;
+    }
+    if (ni == nameParts.length && pi < pathParts.length) {
+      for (var i = nameParts.length; i < pathParts.length; i++) {
+        if (pathParts[i] != name) return false;
+      }
+    }
+    return true;
+  };
+}
