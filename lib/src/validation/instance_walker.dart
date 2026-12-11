@@ -191,7 +191,8 @@ class _Walker {
     this.results,
     this.checks, {
     this.allowExamples = false,
-  });
+    ValidationResults? parsedTo,
+  }) : _parsedTo = parsedTo;
 
   /// The version's model; a walk making only checks that need none (the
   /// cardinality, bindings and extensions checks) is given none.
@@ -225,6 +226,54 @@ class _Walker {
   Expando<ElementNode> _elementOf = Expando('element');
 
   bool _does(InstanceCheck check) => checks.contains(check);
+
+  /// For a walk standing in for HL7's JSON parser alone: where the
+  /// problems its parser reports go ([results] then collects, and drops,
+  /// everything else).
+  final ValidationResults? _parsedTo;
+
+  /// Objects a parser walk leaves alone: what the rest of the run checks.
+  final Set<ObjectNode> _skip = {};
+
+  /// HL7 reads the whole document with its JSON parser (elementmodel
+  /// JsonParser) before validating it, against the definition of the type
+  /// each resource is read as, and reports what that reading finds whatever
+  /// profile is then checked. Where the rest of the run does not walk
+  /// [node] against its own definitions, [definitions] (a profile for
+  /// another type stops it: validateResource), this walk finds those
+  /// problems, leaving out [skip].
+  Future<void> _parseOnly(
+    ObjectNode node,
+    Definitions definitions,
+    String type, {
+    ObjectNode? skip,
+  }) async {
+    final walker =
+        _Walker(
+            model,
+            cache,
+            root,
+            ValidationResults(),
+            const {InstanceCheck.structure},
+            allowExamples: allowExamples,
+            parsedTo: results,
+          )
+          .._types.addAll(_types)
+          .._extensionDefinitions.addAll(_extensionDefinitions)
+          .._sliceTests = _sliceTests
+          .._engines = _engines;
+    if (skip != null) walker._skip.add(skip);
+    await walker.object(node, definitions, type, isResource: true);
+  }
+
+  /// A problem HL7's JSON parser reports, the walk standing in for it or
+  /// not.
+  void _parseError(Node node, String message, String? url) =>
+      (_parsedTo ?? results).addResult(
+        node,
+        withUrlIfExists(message, url),
+        Severity.error,
+      );
 
   /// A walker over the same run making [other] checks, sharing what this
   /// one has looked up.
@@ -284,6 +333,7 @@ class _Walker {
     FhirNode? structureDefinition,
     bool root = false,
   }) async {
+    if (_skip.contains(node)) return;
     // HL7's JsonParser.parse reads resourceDefinition, before resourceType,
     // for the resource validated only; parseResource, for each resource
     // inside it, never reads it, so InstanceValidator.start sees none.
@@ -293,7 +343,7 @@ class _Walker {
     if (type is! String) {
       if (_does(InstanceCheck.structure)) {
         final present = node.getPropertyNode('resourceType');
-        _error(
+        _parseError(
           node,
           present == null
               ? 'ResourceType is missing'
@@ -324,7 +374,7 @@ class _Walker {
             : Definitions.of(definition);
     if (definitions == null) {
       if (_does(InstanceCheck.structure)) {
-        _error(
+        _parseError(
           node,
           'No StructureDefinition found for resourceType: $type',
           null,
@@ -340,6 +390,16 @@ class _Walker {
     // profile is not for a bundle. We'll try the first entry instead"
     // (typeMatchesDefn, getFirstEntry): only that entry's resource is then
     // checked, against the profile.
+    // What HL7's JSON parser finds, against the definition of the type
+    // the resource is read as, where the profile stops the walk below.
+    Future<void> parsed({ObjectNode? skip}) async {
+      final own =
+          named != null ? Definitions.of(named) : await definitionsOf(readAs);
+      if (own != null && own.hasSnapshot && _does(InstanceCheck.structure)) {
+        await _parseOnly(node, own, readAs, skip: skip);
+      }
+    }
+
     if (structureDefinition != null &&
         readAs == 'Bundle' &&
         !_typeMatches('Bundle', structureDefinition)) {
@@ -372,6 +432,7 @@ class _Walker {
           steps: const ['resource'],
           own: {firstType},
         );
+        await parsed(skip: first);
         await resource(first, structureDefinition: structureDefinition);
         return;
       }
@@ -384,6 +445,7 @@ class _Walker {
         case final String profileType
         when readAs != profileType &&
             readAs != profileType.substring(profileType.lastIndexOf('/') + 1)) {
+      await parsed();
       if (_does(InstanceCheck.structure)) {
         _error(
           node,
@@ -443,12 +505,12 @@ class _Walker {
     if (value case LiteralNode(value: final String url)) {
       final found = await cache.getStructureDefinition(url);
       if (found == null && _does(InstanceCheck.structure)) {
-        _error(node, resourceDefinitionUnknown(url), null);
+        _parseError(node, resourceDefinitionUnknown(url), null);
       }
       return (found, url);
     }
     if (_does(InstanceCheck.structure)) {
-      _error(
+      _parseError(
         node,
         resourceDefinitionWrongType(switch (value) {
           LiteralNode(:final value) => jsonTypeName(value),
@@ -641,7 +703,7 @@ class _Walker {
   }) async {
     // HL7's JsonParser.checkObject: "Object must have some content".
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
-      _error(node, 'Object must have some content', definitions.url);
+      _parseError(node, 'Object must have some content', definitions.url);
     }
     if (isResource) {
       // The type the resource is read as: its resourceType's or, for the
@@ -697,7 +759,7 @@ class _Walker {
         }
       }
       if (!found && _does(InstanceCheck.structure)) {
-        _error(
+        _parseError(
           property,
           'Element not found in StructureDefinition',
           definitions.url,
@@ -887,7 +949,8 @@ class _Walker {
   /// parseChildPrimitive): an element that repeats (its base max is not 1,
   /// Property.isJsonList) is an array, never empty (ARRAY_CANNOT_BE_EMPTY);
   /// one that does not is never an array.
-  void _checkShape(
+  /// Whether the shape is right (true when it is not reported).
+  bool _checkShape(
     ObjectNode owner,
     PropertyNode property,
     ElementNode element,
@@ -896,18 +959,19 @@ class _Walker {
   ) {
     final value = property.value;
     final list = _isList(element);
-    if (value == null || list == null) return;
+    if (value == null || list == null) return true;
     final name = property.key?.value;
     if (list) {
       if (value is! ArrayNode) {
-        _error(
+        _parseError(
           property,
           'The property $name must be a JSON Array, not ${_describe(value)} '
           '(at ${owner.path})',
           definitions.url,
         );
+        return false;
       } else if (value.children.isEmpty) {
-        _error(
+        _parseError(
           property,
           'Array cannot be empty - the property should not be present if it '
           'has no values',
@@ -915,7 +979,7 @@ class _Walker {
         );
       }
     } else if (value is ArrayNode) {
-      _error(
+      _parseError(
         property,
         primitive
             ? 'This property must be a simple value, not an Array '
@@ -924,7 +988,9 @@ class _Walker {
                 '($name at ${owner.path})',
         definitions.url,
       );
+      return false;
     }
+    return true;
   }
 
   /// HL7's Property.isList: the base max, or the max when there is no base,
@@ -970,18 +1036,23 @@ class _Walker {
     }
     if (_does(InstanceCheck.structure)) {
       final primitive = _isPrimitive(type);
-      if (valueProperty != null) {
-        _checkShape(owner, valueProperty, element, definitions, primitive);
-      }
-      if (partner != null && primitive) {
-        _checkShape(owner, partner, element, definitions, false);
-      }
+      final valueShaped =
+          valueProperty == null ||
+          _checkShape(owner, valueProperty, element, definitions, primitive);
+      final partnerShaped =
+          partner == null ||
+          !primitive ||
+          _checkShape(owner, partner, element, definitions, false);
+      // HL7's JsonParser.parseChildPrimitive (and
+      // parseChildPrimitiveInstance): a primitive whose value or `_`
+      // partner has the wrong JSON shape is reported and not read at all.
+      if (primitive && !(valueShaped && partnerShaped)) return;
     }
     if (_isPrimitive(type)) {
       await _primitive(definitions, element, type, valueProperty, partner);
     } else {
       if (partner != null && _does(InstanceCheck.structure)) {
-        _error(
+        _parseError(
           partner,
           'Element not found in StructureDefinition',
           definitions.url,
@@ -1229,10 +1300,10 @@ class _Walker {
       wanted = value is String ? null : 'string';
     }
     if (wanted == null) return value;
-    results.addResult(
+    _parseError(
       node,
       'Error parsing JSON: the primitive value must be a $wanted',
-      Severity.error,
+      null,
     );
     final text = value is String ? value : node.raw ?? '$value';
     return switch (wanted) {
@@ -1617,7 +1688,7 @@ class _Walker {
             (type == 'Extension' && _does(InstanceCheck.extensions))) {
           // HL7's JsonParser (This_property_must_be_an_object_not_, with
           // its describe() of the JSON found).
-          _error(
+          _parseError(
             item,
             'This property must be an object, not ${_describe(item)} '
             '(${property.key?.value} at ${owner.path})',

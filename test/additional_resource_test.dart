@@ -202,9 +202,9 @@ void main() {
   });
   group('against a profile for another type', () {
     // validator_cli 7.0.10, -version 4.3.0 -profile <the profile>:
-    // VALIDATION_VAL_PROFILE_WRONGTYPE, and nothing checked against it.
-    // (HL7 also reports "Unrecognized property 'foo'" for the first, from
-    // its parser; this walk, stopped, does not.)
+    // VALIDATION_VAL_PROFILE_WRONGTYPE, and nothing checked against it;
+    // what HL7's JSON parser finds, reading the resource as its own type
+    // ("Unrecognized property 'foo'"), is still reported.
     Future<List<String>> against(
       String profile,
       Map<String, dynamic> resource,
@@ -221,6 +221,9 @@ void main() {
     }
 
     test('read as another type by its resourceDefinition', () async {
+      const notFound =
+          'Element not found in StructureDefinition (from '
+          'http://hl7.org/fhir/StructureDefinition/Bundle|4.3.0)';
       const wrong =
           "Specified profile type was 'Patient' in profile "
           "'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0', but "
@@ -233,7 +236,7 @@ void main() {
           'type': 'collection',
           'foo': 1,
         }),
-        [wrong],
+        [notFound, wrong],
       );
     });
     test('a Bundle: its first entry is checked instead', () async {
@@ -308,6 +311,49 @@ void main() {
         ),
       );
       expect(r.toJson()['error'], isEmpty);
+    });
+    test('a Bundle: what the parser finds outside the first entry', () async {
+      // HL7: "This property must be a simple value, not an Array" and
+      // "Unrecognized property 'foo'" at Bundle.entry[1].resource, and
+      // "Unrecognized property 'foo'" at Bundle; nothing of the Bundle's
+      // missing type.
+      final r = await engine.validateFhirMap(
+        structureToValidate: {
+          'resourceType': 'Bundle',
+          'foo': 1,
+          'entry': [
+            {
+              'resource': {'resourceType': 'Patient'},
+            },
+            {
+              'resource': {
+                'resourceType': 'Patient',
+                'foo': 2,
+                'gender': [1],
+              },
+            },
+          ],
+        },
+        resourceCache: cache,
+        structureDefinition: await cache.getStructureDefinition(
+          'http://hl7.org/fhir/StructureDefinition/Patient',
+        ),
+      );
+      final errors = r.toJson()['error'] as List<ValidationDiagnostics>;
+      expect(
+        {for (final d in errors) (d.diagnostics.split(' (').first, d.path)},
+        {
+          ('Element not found in StructureDefinition', 'Bundle.foo'),
+          (
+            'Element not found in StructureDefinition',
+            'Bundle.entry[1].resource.foo',
+          ),
+          (
+            'This property must be a simple value, not an Array',
+            'Bundle.entry[1].resource.gender',
+          ),
+        },
+      );
     });
     test('a Bundle whose first entry is another type', () async {
       const wrong =
