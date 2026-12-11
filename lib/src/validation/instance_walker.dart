@@ -181,7 +181,7 @@ Future<void> walkResource({
   results,
   checks,
   allowExamples: allowExamples,
-).resource(node, structureDefinition: structureDefinition);
+).resource(node, structureDefinition: structureDefinition, root: true);
 
 class _Walker {
   _Walker(
@@ -277,10 +277,18 @@ class _Walker {
     null => null,
   };
 
+  /// Checks resource [node]: the resource validated when [root], else one
+  /// held inside it.
   Future<void> resource(
     ObjectNode node, {
     FhirNode? structureDefinition,
+    bool root = false,
   }) async {
+    // HL7's JsonParser.parse reads resourceDefinition, before resourceType,
+    // for the resource validated only; parseResource, for each resource
+    // inside it, never reads it, so InstanceValidator.start sees none.
+    final (named, resourceDefinition) =
+        root ? await _resourceDefinition(node) : (null, null);
     final type = _property(node, 'resourceType');
     if (type is! String) {
       if (_does(InstanceCheck.structure)) {
@@ -302,8 +310,8 @@ class _Walker {
     }
     // HL7's JsonParser.parse: a resourceDefinition names the definition
     // the resource is read with (an additional resource, one FHIR does not
-    // define), in place of its resourceType's.
-    final (named, resourceDefinition) = await _resourceDefinition(node);
+    // define), in place of its resourceType's, and the type it is read as
+    // (name = sd.getType()).
     final definition =
         structureDefinition ??
         named ??
@@ -330,9 +338,13 @@ class _Walker {
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
     // checked
+    final readAs = switch (named?.getChildByName('type')?.primitiveValue) {
+      final String t => t,
+      _ => type,
+    };
     if (definitions.hasSnapshot) {
-      await object(node, definitions, type, isResource: true);
-      await rootConstraints(node, definitions, type);
+      await object(node, definitions, readAs, isResource: true);
+      await rootConstraints(node, definitions, readAs);
     } else {
       _noSnapshot(node, definitions.url);
     }
@@ -342,36 +354,36 @@ class _Walker {
   /// [node]'s resourceDefinition, as HL7's JsonParser.parse reads it: the
   /// StructureDefinition it names, when it is a string that names one
   /// (RESOURCEDEFINITION_PROPERTY_WRONG_TYPE and _UNKNOWN when not), and
-  /// the string.
+  /// its text: a number, boolean or null as written, as HL7's
+  /// JsonObject.asString gives it, and none for an object or array.
   Future<(FhirNode?, String?)> _resourceDefinition(ObjectNode node) async {
     final value = node.getPropertyNode('resourceDefinition');
     if (value == null) return (null, null);
-    if (value is! LiteralNode || value.value is! String) {
-      if (_does(InstanceCheck.structure)) {
-        _error(
-          node,
-          "The JSON element for 'resourceDefinition' has the wrong JSON "
-          'type: ${switch (value) {
-            LiteralNode(:final value) => jsonTypeName(value),
-            ArrayNode() => 'Array',
-            _ => 'Object',
-          }}',
-          null,
-        );
+    if (value case LiteralNode(value: final String url)) {
+      final found = await cache.getStructureDefinition(url);
+      if (found == null && _does(InstanceCheck.structure)) {
+        _error(node, resourceDefinitionUnknown(url), null);
       }
-      return (null, null);
+      return (found, url);
     }
-    final url = value.value as String;
-    final found = await cache.getStructureDefinition(url);
-    if (found == null && _does(InstanceCheck.structure)) {
+    if (_does(InstanceCheck.structure)) {
       _error(
         node,
-        "The 'resourceDefinition' is '$url', but no additional resource is "
-        'known for that reference',
+        resourceDefinitionWrongType(switch (value) {
+          LiteralNode(:final value) => jsonTypeName(value),
+          ArrayNode() => 'Array',
+          _ => 'Object',
+        }),
         null,
       );
     }
-    return (found, url);
+    return (
+      null,
+      switch (value) {
+        LiteralNode(:final value, :final raw) => raw ?? '$value',
+        _ => null,
+      },
+    );
   }
 
   /// HL7's InstanceValidator.start (hapifhir/org.hl7.fhir.core bb1f1d6b):
@@ -551,9 +563,12 @@ class _Walker {
       _error(node, 'Object must have some content', definitions.url);
     }
     if (isResource) {
-      final type = _property(node, 'resourceType');
-      final path = type is String ? type : definitionPath;
-      _logical[node] = _logical[node]?.adding(path) ?? LogicalPaths({path});
+      // The type the resource is read as: its resourceType's, or that of
+      // the definition its resourceDefinition names (HL7's JsonParser.parse,
+      // name = sd.getType()).
+      _logical[node] =
+          _logical[node]?.adding(definitionPath) ??
+          LogicalPaths({definitionPath});
     } else {
       _logical[node] ??= LogicalPaths({definitionPath});
     }

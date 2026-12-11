@@ -165,7 +165,96 @@ void main() {
     );
   });
 
-  // Both as validator_cli 7.0.10 reports them, -version 4.0.1.
+  // The rest as validator_cli 7.0.10 reports them (-version 4.0.1 for the
+  // two Patients with their own definition, 4.3.0 after).
+  test('read as the type of the definition named', () async {
+    const bundle = 'http://hl7.org/fhir/StructureDefinition/Bundle|4.3.0';
+    // HL7: "Unrecognized property 'foo'" and the _NO warning only; type is
+    // Bundle's, not an unknown Patient element.
+    final resource = {
+      'resourceType': 'Patient',
+      'resourceDefinition': bundle,
+      'type': 'collection',
+      'foo': 1,
+    };
+    final r = await engine.validateFhirMap(
+      structureToValidate: resource,
+      resourceCache: cache,
+    );
+    final errors = r.toJson()['error'] as List<ValidationDiagnostics>;
+    expect(
+      [for (final d in errors) (d.diagnostics, d.path)],
+      [
+        (
+          'Element not found in StructureDefinition (from '
+              'http://hl7.org/fhir/StructureDefinition/Bundle|4.3.0)',
+          'Bundle.foo',
+        ),
+      ],
+    );
+    expect(
+      await issues(resource, level: 'warning'),
+      contains(
+        'This resource is not an additional resource, so should not have a '
+        "resourceDefinition of '$bundle'",
+      ),
+    );
+  });
+  const wrongType =
+      "The JSON element for 'resourceDefinition' has the wrong JSON type: "
+      'Number';
+  test('not a string: its text is still compared', () async {
+    const noWrong =
+        "The value for resourceDefinition of '12' does not match the required "
+        "value of 'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0'. "
+        "In addition, this is not an additional resource, and shouldn't "
+        'have a resourceDefinition at all';
+    expect(
+      await issues({'resourceType': 'Patient', 'resourceDefinition': 12}),
+      [wrongType, noWrong],
+    );
+  });
+  test('with no resourceType, still told', () async {
+    expect(await issues({'id': 'a', 'resourceDefinition': 12}), [
+      wrongType,
+      'ResourceType is missing',
+    ]);
+  });
+  group('inside another resource, never read', () {
+    Map<String, dynamic> bundle(Map<String, dynamic> resource) => {
+      'resourceType': 'Bundle',
+      'type': 'collection',
+      'entry': [
+        {'fullUrl': 'http://example.org/Thing/1', 'resource': resource},
+      ],
+    };
+    test('naming one unknown, or its own: nothing', () async {
+      for (final rd in [
+        'http://example.org/StructureDefinition/Nothing',
+        'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0',
+      ]) {
+        final resource = bundle({
+          'resourceType': 'Patient',
+          'resourceDefinition': rd,
+        });
+        expect(await issues(resource), isEmpty, reason: rd);
+        expect(
+          await issues(resource, level: 'warning'),
+          isNot(contains(contains('resourceDefinition'))),
+          reason: rd,
+        );
+      }
+    });
+    test('so an additional resource is told it has none', () async {
+      // HL7 (R5, a Bundle entry ViewDefinition with the right
+      // resourceDefinition): VALIDATION_ADDITIONAL_RESOURCE_ABSENT.
+      const absent =
+          'This resource is an additional resource, so must have a '
+          "resourceDefinition of '$thingVersioned'";
+      expect(await issues(bundle(aThing())), [absent]);
+    });
+  });
+
   group('a resource FHIR defines', () {
     const patient = 'http://hl7.org/fhir/StructureDefinition/Patient|4.3.0';
     test('with its own definition: a warning', () async {

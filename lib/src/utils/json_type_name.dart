@@ -16,3 +16,15 @@ String jsonTypeName(Object? value) => switch (value) {
 /// (org.hl7.fhir.r5 elementmodel.JsonParser, parse and parseResource).
 String resourceTypeWrongType(String typeName) =>
     "The JSON element 'resourceType' has the wrong JSON type: $typeName";
+
+/// HL7's RESOURCEDEFINITION_PROPERTY_WRONG_TYPE, for a resourceDefinition
+/// of JSON type [typeName] (JsonParser.parse, the root resource only).
+String resourceDefinitionWrongType(String typeName) =>
+    "The JSON element for 'resourceDefinition' has the wrong JSON type: "
+    '$typeName';
+
+/// HL7's RESOURCEDEFINITION_PROPERTY_UNKNOWN, for a resourceDefinition
+/// [url] that names no StructureDefinition known.
+String resourceDefinitionUnknown(String url) =>
+    "The 'resourceDefinition' is '$url', but no additional resource is "
+    'known for that reference';

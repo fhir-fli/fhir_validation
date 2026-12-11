@@ -9,7 +9,12 @@
   resource whose definition (followed back through the profiles it
   constrains) carries the tools extension additional-resource must have
   that definition's versioned url as its resourceDefinition, and any other
-  resource should have none. HL7's messages:
+  resource should have none. As in HL7, only the resource validated is
+  read this way: one inside it (contained, a Bundle entry) has its
+  resourceDefinition ignored. The resource is read as the type of the
+  definition named (its paths and its invariants). A resourceDefinition that
+  is not a string is still compared, as its text, and its problems are told
+  even when the resourceType is missing. HL7's messages:
   VALIDATION_ADDITIONAL_RESOURCE_ABSENT, _WRONG, _NO_WRONG, _NO (a
   warning), RESOURCEDEFINITION_PROPERTY_WRONG_TYPE and _UNKNOWN.
 - HL7 validator suite (fhir-test-cases 876e36e): 4 fewer valid resources
