@@ -412,6 +412,596 @@ void main() {
       );
     });
   });
+
+  group(
+    'a discriminator read through the definitions (evaluateDefinition)',
+    () {
+      // Profiles given as differentials, their snapshots generated, in the
+      // shapes of HL7's validator tests jv-patient-good, bp and medstmt-ips
+      // (fhir-test-cases validator/, 876e36e).
+      Map<String, dynamic> profile(
+        String url,
+        String type,
+        List<Object> elements,
+      ) => {
+        'resourceType': 'StructureDefinition',
+        'url': url,
+        'name': url.split('/').last.replaceAll('-', ''),
+        'status': 'draft',
+        'kind': type == 'Identifier' ? 'complex-type' : 'resource',
+        'abstract': false,
+        'type': type,
+        'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/$type',
+        'derivation': 'constraint',
+        'differential': {'element': elements},
+      };
+      const sor = 'http://example.org/StructureDefinition/sor-identifier';
+      const gp = 'http://example.org/StructureDefinition/gp-by-sor';
+      const bp = 'http://example.org/StructureDefinition/bp-components';
+      const effective = 'http://example.org/StructureDefinition/effective-ext';
+      for (final p in [
+        profile(sor, 'Identifier', [
+          {
+            'id': 'Identifier.system',
+            'path': 'Identifier.system',
+            'min': 1,
+            'fixedUri': 'urn:sor',
+          },
+        ]),
+        profile(gp, 'Patient', [
+          {
+            'id': 'Patient.generalPractitioner',
+            'path': 'Patient.generalPractitioner',
+            'slicing': {
+              'discriminator': [
+                {'type': 'value', 'path': 'identifier.system'},
+              ],
+              'rules': 'closed',
+            },
+          },
+          {
+            'id': 'Patient.generalPractitioner:sor',
+            'path': 'Patient.generalPractitioner',
+            'sliceName': 'sor',
+          },
+          {
+            'id': 'Patient.generalPractitioner:sor.identifier',
+            'path': 'Patient.generalPractitioner.identifier',
+            'type': [
+              {
+                'code': 'Identifier',
+                'profile': [sor],
+              },
+            ],
+          },
+        ]),
+        profile(bp, 'Observation', [
+          {
+            'id': 'Observation.component',
+            'path': 'Observation.component',
+            'slicing': {
+              'discriminator': [
+                {'type': 'value', 'path': 'code.coding.code'},
+              ],
+              'rules': 'closed',
+            },
+          },
+          {
+            'id': 'Observation.component:systolic',
+            'path': 'Observation.component',
+            'sliceName': 'systolic',
+          },
+          {
+            'id': 'Observation.component:systolic.code.coding',
+            'path': 'Observation.component.code.coding',
+            'slicing': {
+              'discriminator': [
+                {'type': 'value', 'path': 'code'},
+              ],
+              'rules': 'open',
+            },
+          },
+          {
+            'id': 'Observation.component:systolic.code.coding:loinc',
+            'path': 'Observation.component.code.coding',
+            'sliceName': 'loinc',
+            'min': 1,
+            'max': '1',
+          },
+          {
+            'id': 'Observation.component:systolic.code.coding:loinc.code',
+            'path': 'Observation.component.code.coding.code',
+            'min': 1,
+            'fixedCode': '8480-6',
+          },
+        ]),
+        profile(effective, 'Observation', [
+          {
+            'id': 'Observation.effective[x].extension',
+            'path': 'Observation.effective[x].extension',
+            'max': '1',
+          },
+        ]),
+      ]) {
+        cache.see(JsonNode.resource(p));
+      }
+
+      test("through a type's profile (fetchStructureByType)", () async {
+        Map<String, dynamic> patient(String system) => {
+          'resourceType': 'Patient',
+          'meta': {
+            'profile': [gp],
+          },
+          'generalPractitioner': [
+            {
+              'identifier': {'system': system, 'value': '1'},
+            },
+          ],
+        };
+        expect(errors(await validate(patient('urn:sor'))), isEmpty);
+        expect(
+          errors(await validate(patient('urn:other'))),
+          contains(contains('does not match any known slice')),
+        );
+      });
+
+      test('through a sliced element: its mandatory slice', () async {
+        // pickMandatorySlice: code.coding is sliced, so the discriminator
+        // goes on through code.coding:loinc (min 1) to its fixed code.
+        Map<String, dynamic> observation(String code) => {
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [bp],
+          },
+          'status': 'final',
+          'code': {'text': 'bp'},
+          'component': [
+            {
+              'code': {
+                'coding': [
+                  {'system': 'http://loinc.org', 'code': code},
+                ],
+              },
+            },
+          ],
+        };
+        expect(errors(await validate(observation('8480-6'))), isEmpty);
+        expect(
+          errors(await validate(observation('0000-0'))),
+          contains(contains('does not match any known slice')),
+        );
+      });
+
+      test("a choice left open: the value's type adds its children", () async {
+        // mergeChildLists: effective[x] spells out only id and extension;
+        // a Period's start comes from Period.
+        Map<String, dynamic> observation(Map<String, dynamic> period) => {
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [effective],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          'effectivePeriod': period,
+        };
+        expect(
+          errors(await validate(observation({'start': '2014-01-01'}))),
+          isEmpty,
+        );
+        expect(
+          errors(await validate(observation({'begin': '2014-01-01'}))),
+          contains(contains('Element not found')),
+        );
+      });
+
+      test(
+        'a sliced child in the middle of the path: its first slice',
+        () async {
+          // evaluateDefinition takes the first child that matches and is not
+          // itself sliced, so code.coding gives code.coding:first (min 0,
+          // ahead of code.coding:second, min 1).
+          const url = 'http://example.org/StructureDefinition/first-slice';
+          cache.see(
+            JsonNode.resource(
+              profile(url, 'Observation', [
+                {
+                  'id': 'Observation.component',
+                  'path': 'Observation.component',
+                  'slicing': {
+                    'discriminator': [
+                      {'type': 'value', 'path': 'code.coding.code'},
+                    ],
+                    'rules': 'closed',
+                  },
+                },
+                {
+                  'id': 'Observation.component:c',
+                  'path': 'Observation.component',
+                  'sliceName': 'c',
+                },
+                {
+                  'id': 'Observation.component:c.code.coding',
+                  'path': 'Observation.component.code.coding',
+                  'slicing': {
+                    'discriminator': [
+                      {'type': 'value', 'path': 'code'},
+                    ],
+                    'rules': 'open',
+                  },
+                },
+                {
+                  'id': 'Observation.component:c.code.coding:first',
+                  'path': 'Observation.component.code.coding',
+                  'sliceName': 'first',
+                },
+                {
+                  'id': 'Observation.component:c.code.coding:first.code',
+                  'path': 'Observation.component.code.coding.code',
+                  'fixedCode': 'one',
+                },
+                {
+                  'id': 'Observation.component:c.code.coding:second',
+                  'path': 'Observation.component.code.coding',
+                  'sliceName': 'second',
+                  'min': 1,
+                },
+                {
+                  'id': 'Observation.component:c.code.coding:second.code',
+                  'path': 'Observation.component.code.coding.code',
+                  'fixedCode': 'two',
+                },
+              ]),
+            ),
+          );
+          Map<String, dynamic> observation(String code) => {
+            'resourceType': 'Observation',
+            'meta': {
+              'profile': [url],
+            },
+            'status': 'final',
+            'code': {'text': 'x'},
+            'component': [
+              {
+                'code': {
+                  'coding': [
+                    {'system': 'urn:x', 'code': code},
+                    if (code == 'one') {'system': 'urn:x', 'code': 'two'},
+                  ],
+                },
+              },
+            ],
+          };
+          expect(errors(await validate(observation('one'))), isEmpty);
+          expect(
+            errors(await validate(observation('two'))),
+            contains(contains('does not match any known slice')),
+          );
+        },
+      );
+
+      test(
+        "a slice's children added from its type are the profile's",
+        () async {
+          // validateElement checks the merged list against the profile: a
+          // Period's start given twice is reported from the profile.
+          final r = await validate({
+            'resourceType': 'Observation',
+            'meta': {
+              'profile': [effective],
+            },
+            'status': 'final',
+            'code': {'text': 'x'},
+            'effectivePeriod': {
+              'start': ['2014-01-01', '2014-01-02'],
+            },
+          });
+          expect(
+            errors(r),
+            contains(
+              allOf(
+                contains('effectivePeriod.start'),
+                contains('(from $effective'),
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'ofType() of a type the slice does not have: no criterion',
+        () async {
+          // evaluateDefinition, okToNotResolve: for the patient slice,
+          // resource.ofType(Observation).code reaches nothing, and that is not
+          // an error; the type discriminator tells it apart.
+          const coded = 'http://example.org/StructureDefinition/coded-obs';
+          const bundle = 'http://example.org/StructureDefinition/typed-bundle';
+          cache
+            ..see(
+              JsonNode.resource(
+                profile(coded, 'Observation', [
+                  {
+                    'id': 'Observation.code',
+                    'path': 'Observation.code',
+                    'patternCodeableConcept': {
+                      'coding': [
+                        {'system': 'urn:x', 'code': 'c'},
+                      ],
+                    },
+                  },
+                ]),
+              ),
+            )
+            ..see(
+              JsonNode.resource(
+                profile(bundle, 'Bundle', [
+                  {
+                    'id': 'Bundle.entry',
+                    'path': 'Bundle.entry',
+                    'slicing': {
+                      'discriminator': [
+                        {'type': 'type', 'path': 'resource'},
+                        {
+                          'type': 'value',
+                          'path': 'resource.ofType(Observation).code',
+                        },
+                      ],
+                      'rules': 'open',
+                    },
+                  },
+                  {
+                    'id': 'Bundle.entry:patient',
+                    'path': 'Bundle.entry',
+                    'sliceName': 'patient',
+                  },
+                  {
+                    'id': 'Bundle.entry:patient.resource',
+                    'path': 'Bundle.entry.resource',
+                    'type': [
+                      {'code': 'Patient'},
+                    ],
+                  },
+                  {
+                    'id': 'Bundle.entry:obs',
+                    'path': 'Bundle.entry',
+                    'sliceName': 'obs',
+                  },
+                  {
+                    'id': 'Bundle.entry:obs.resource',
+                    'path': 'Bundle.entry.resource',
+                    'type': [
+                      {
+                        'code': 'Observation',
+                        'profile': [coded],
+                      },
+                    ],
+                  },
+                ]),
+              ),
+            );
+          final r = await validate({
+            'resourceType': 'Bundle',
+            'meta': {
+              'profile': [bundle],
+            },
+            'type': 'collection',
+            'entry': [
+              {
+                'fullUrl': 'urn:uuid:9e1f3a4c-0b6e-4d1a-8c2f-1a2b3c4d5e6f',
+                'resource': {'resourceType': 'Patient'},
+              },
+            ],
+          });
+          expect(errors(r), isNot(contains(contains('Slicing cannot be'))));
+        },
+      );
+
+      group('ofType() on a choice, and a sliced starting element', () {
+        const ucum = 'http://example.org/StructureDefinition/ucum-quantity';
+        const byUnit = 'http://example.org/StructureDefinition/by-unit';
+        const byUnitOpen = 'http://example.org/StructureDefinition/by-unit-x';
+        const resliced = 'http://example.org/StructureDefinition/resliced';
+        const unsure = 'http://example.org/StructureDefinition/unsure';
+        Map<String, dynamic> component(String url, String discriminator) =>
+            profile(url, 'Observation', [
+              {
+                'id': 'Observation.component',
+                'path': 'Observation.component',
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': discriminator},
+                  ],
+                  'rules': 'closed',
+                },
+              },
+              {
+                'id': 'Observation.component:q',
+                'path': 'Observation.component',
+                'sliceName': 'q',
+              },
+              {
+                'id': 'Observation.component:q.value[x]',
+                'path': 'Observation.component.value[x]',
+                'type': [
+                  {
+                    'code': 'Quantity',
+                    'profile': [ucum],
+                  },
+                  {'code': 'string'},
+                ],
+              },
+            ]);
+        // A slice that is itself sliced is kept in a published snapshot
+        // only: HL7's generator drops the slicing (validator_cli 7.0.10
+        // snapshot, 2026-12-10), as ours does. So this one is a snapshot,
+        // the base Patient's with the slices put in after identifier.
+        Map<String, dynamic> identifiers(String url, int resliceMin) {
+          final patient =
+              fhirJsonDecode(
+                    File(
+                      'test/fixtures/r4b/StructureDefinition-Patient.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, dynamic>;
+          final snapshot = <Map<String, dynamic>>[];
+          for (final e in (patient['snapshot'] as Map)['element'] as List) {
+            final element = e as Map<String, dynamic>;
+            if (element['id'] != 'Patient.identifier') {
+              snapshot.add(element);
+              continue;
+            }
+            snapshot.addAll([
+              {
+                ...element,
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': 'system'},
+                  ],
+                  'rules': 'closed',
+                },
+              },
+              {
+                ...element,
+                'id': 'Patient.identifier:a',
+                'sliceName': 'a',
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': 'value'},
+                  ],
+                  'rules': 'open',
+                },
+              },
+              {
+                ...element,
+                'id': 'Patient.identifier:a/r',
+                'sliceName': 'a/r',
+                'min': resliceMin,
+              },
+              {
+                'id': 'Patient.identifier:a/r.system',
+                'path': 'Patient.identifier.system',
+                'min': 0,
+                'max': '1',
+                'type': [
+                  {'code': 'uri'},
+                ],
+                'fixedUri': 'urn:r',
+              },
+            ]);
+          }
+          return {
+            ...profile(url, 'Patient', const []),
+            'snapshot': {'element': snapshot},
+          }..remove('differential');
+        }
+
+        cache
+          ..see(
+            JsonNode.resource(
+              profile(ucum, 'Quantity', [
+                {
+                  'id': 'Quantity.system',
+                  'path': 'Quantity.system',
+                  'fixedUri': 'http://unitsofmeasure.org',
+                },
+              ]),
+            ),
+          )
+          ..see(
+            JsonNode.resource(
+              component(byUnit, 'value.ofType(Quantity).system'),
+            ),
+          )
+          ..see(JsonNode.resource(component(byUnitOpen, 'value.system')))
+          ..see(JsonNode.resource(identifiers(resliced, 1)))
+          ..see(JsonNode.resource(identifiers(unsure, 0)));
+
+        Map<String, dynamic> observation(String url, String system) => {
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          'component': [
+            {
+              'code': {'text': 'y'},
+              'valueQuantity': {'value': 1, 'system': system, 'code': 'mg'},
+            },
+          ],
+        };
+        Map<String, dynamic> patient(String url, String system) => {
+          'resourceType': 'Patient',
+          'meta': {
+            'profile': [url],
+          },
+          'identifier': [
+            {'system': system, 'value': '1'},
+          ],
+        };
+
+        test('ofType() keeps the type it chose (getTypes)', () async {
+          // value[x] keeps two types and no type slice: ofType(Quantity)
+          // narrows it to Quantity, whose profile fixes system.
+          expect(
+            errors(
+              await validate(
+                observation(byUnit, 'http://unitsofmeasure.org'),
+              ),
+            ),
+            isEmpty,
+          );
+          expect(
+            errors(await validate(observation(byUnit, 'urn:other'))),
+            contains(contains('does not match any known slice')),
+          );
+        });
+        test('without ofType(), two types and no children is an error', () {
+          return validate(observation(byUnitOpen, 'urn:other')).then(
+            (r) => expect(
+              errors(r),
+              contains(
+                contains(
+                  'Error in discriminator at '
+                  'Observation.component:q.value[x]: no children, 2 types',
+                ),
+              ),
+            ),
+          );
+        });
+        test('a resliced slice goes on from its reslice with min > 0', () {
+          // pickMandatorySlice over getSliceList: identifier:a is sliced,
+          // so system is read from identifier:a/r (min 1).
+          return Future.wait([
+            validate(patient(resliced, 'urn:r')),
+            validate(patient(resliced, 'urn:other')),
+          ]).then((r) {
+            expect(errors(r[0]), isNot(contains(contains('Slicing'))));
+            expect(
+              errors(r[0]),
+              isNot(contains(contains('does not match any known slice'))),
+            );
+            expect(
+              errors(r[1]),
+              contains(contains('does not match any known slice')),
+            );
+          });
+        });
+        test('a sliced slice with no reslice of min > 0 is an error', () {
+          return validate(patient(unsure, 'urn:r')).then(
+            (r) => expect(
+              errors(r),
+              contains(
+                contains(
+                  'Error in discriminator at Patient.identifier:a: found a '
+                  'sliced element',
+                ),
+              ),
+            ),
+          );
+        });
+      });
+    },
+  );
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a

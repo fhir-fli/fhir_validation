@@ -35,7 +35,8 @@ class Definitions {
     Map<String, ElementNode>? byId,
     List<ElementNode>? ordered,
     this.hasSnapshot = true,
-  }) : byId = byId ?? const {} {
+  }) : byId = byId ?? const {},
+       ordered = ordered ?? elements.values.toList() {
     for (final element in elements.values) {
       final path = element.path;
       final dot = path.lastIndexOf('.');
@@ -92,6 +93,18 @@ class Definitions {
 
   /// The elements by ElementDefinition.id, slices included.
   final Map<String, ElementNode> byId;
+
+  /// Every element in the definition's order, slices included.
+  final List<ElementNode> ordered;
+
+  /// These definitions, reported as from [url].
+  Definitions reportedAs(String? url) => Definitions(
+    elements,
+    url,
+    byId: byId,
+    ordered: ordered,
+    hasSnapshot: hasSnapshot,
+  );
 
   /// The canonical URL (with `|version`) the definitions came from.
   final String? url;
@@ -382,11 +395,16 @@ class _Walker {
     );
   }
 
+  /// [typeChildren]: the children of the value's actual type, for an
+  /// element whose definitions spell out children but leave a choice of
+  /// types open; those the definitions do not spell out are added, as
+  /// HL7's validateElement does (mergeChildLists).
   Future<void> object(
     ObjectNode node,
     Definitions definitions,
     String definitionPath, {
     bool isResource = false,
+    (Definitions, String)? typeChildren,
   }) async {
     // HL7's JsonParser.checkObject: "Object must have some content".
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
@@ -404,31 +422,65 @@ class _Walker {
     // The definitions inside this one, by id: the slices of an element come
     // after it, and are matched to values below, after the element is.
     final all = definitions.childrenOfId(definitionPath);
-    final children = [
-      for (final c in all)
-        if (!isSlice(c)) c,
+    String tail(ElementNode e) => e.path.substring(e.path.lastIndexOf('.') + 1);
+    final own = {for (final c in all) tail(c)};
+    final groups = [
+      (definitions, all),
+      if (typeChildren case (final typeDefinitions, final id))
+        (
+          typeDefinitions,
+          [
+            for (final c in typeDefinitions.childrenOfId(id))
+              if (!own.contains(tail(c))) c,
+          ],
+        ),
     ];
-    final matched = <ElementNode, List<PropertyNode>>{};
+    final matched = [
+      for (final _ in groups) <ElementNode, List<PropertyNode>>{},
+    ];
     for (final property in node.children) {
       final key = property.key?.value;
       if (key == null) continue;
       // A resource's own resourceType, which no element definition lists.
       if (isResource && key == 'resourceType') continue;
       final name = key.startsWith('_') ? key.substring(1) : key;
-      final element = _match(children, name);
-      if (element == null) {
-        if (_does(InstanceCheck.structure)) {
-          _error(
-            property,
-            'Element not found in StructureDefinition',
-            definitions.url,
-          );
+      var found = false;
+      for (var g = 0; g < groups.length && !found; g++) {
+        final element = _match([
+          for (final c in groups[g].$2)
+            if (!isSlice(c)) c,
+        ], name);
+        if (element != null) {
+          (matched[g][element] ??= []).add(property);
+          found = true;
         }
-        continue;
       }
-      (matched[element] ??= []).add(property);
+      if (!found && _does(InstanceCheck.structure)) {
+        _error(
+          property,
+          'Element not found in StructureDefinition',
+          definitions.url,
+        );
+      }
     }
+    for (var g = 0; g < groups.length; g++) {
+      await _children(node, groups[g].$1, groups[g].$2, matched[g]);
+    }
+  }
 
+  /// Checks the children [all] of [definitions] against [matched], the
+  /// values of [node] each was matched to: cardinality, slicing, and each
+  /// value in turn.
+  Future<void> _children(
+    ObjectNode node,
+    Definitions definitions,
+    List<ElementNode> all,
+    Map<ElementNode, List<PropertyNode>> matched,
+  ) async {
+    final children = [
+      for (final c in all)
+        if (!isSlice(c)) c,
+    ];
     if (_does(InstanceCheck.cardinality)) {
       _cardinality(node, definitions, children, matched);
       // A sliced element with no value at all: its slices are still
@@ -1252,7 +1304,21 @@ class _Walker {
         // Element defined inline, or a data type a profile constrains
         // inside (HL7's getChildMap; its type's definitions only when
         // there are none, getActualTypeChildren).
-        await object(item, definitions, idOf(element));
+        // A choice the definitions leave open: the value's own type adds
+        // the children they do not spell out (HL7 mergeChildLists).
+        final typeDefinitions =
+            element.types.length > 1 ? await definitionsOf(type) : null;
+        await object(
+          item,
+          definitions,
+          idOf(element),
+          // HL7 checks the merged list against the profile, and says so
+          // in its messages (validateElement).
+          typeChildren:
+              typeDefinitions == null
+                  ? null
+                  : (typeDefinitions.reportedAs(definitions.url), type),
+        );
         if (type != 'BackboneElement' && type != 'Element') {
           // A profile on the type holds here too: HL7 checks the value
           // against it, then the children the profile spells out.
