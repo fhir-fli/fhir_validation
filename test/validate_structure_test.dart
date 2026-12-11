@@ -160,9 +160,14 @@ void main() {
         resourceCache: CanonicalResourceCache(),
       );
 
+      // HL7's JsonParser (a JSON string where a boolean belongs), then its
+      // checkPrimitive on the text (TYPE_SPECIFIC_CHECKS_DT_BOOLEAN_VALUE).
       expect(
         results.results.map((r) => r.diagnostics),
-        contains('Invalid value for primitive type: boolean'),
+        containsAll([
+          'Error parsing JSON: the primitive value must be a boolean',
+          "Boolean values must be 'true' or 'false'",
+        ]),
       );
     });
 

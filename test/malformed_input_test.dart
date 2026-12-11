@@ -40,6 +40,8 @@ void main() {
       ({'a': 1}, 'Object'),
       (['Patient'], 'Array'),
       (true, 'Boolean'),
+      // Present as a JSON null: HL7's rt is a JsonNull, not absent.
+      (null, 'Null'),
     ]) {
       expect(
         await errors(jsonEncode({'resourceType': value})),
@@ -48,6 +50,23 @@ void main() {
         ],
       );
     }
+  });
+
+  test('a contained resource whose resourceType is not a string '
+      '(parseResource)', () async {
+    expect(
+      await errors(
+        jsonEncode({
+          'resourceType': 'Patient',
+          'contained': [
+            {'resourceType': 12, 'id': 'a'},
+          ],
+        }),
+      ),
+      contains(
+        "The JSON element 'resourceType' has the wrong JSON type: Number",
+      ),
+    );
   });
 
   test('JSON that is not an object (parseSource)', () async {
@@ -59,8 +78,10 @@ void main() {
 
   group('nesting (MAX_JSON_DEPTH, 500)', () {
     // parseDepth counts each object and array, the resource itself 1.
+    // A number at the bottom: an empty array there is refused by HL7 for
+    // another reason (Unexpected content at end of JSON: Close).
     String arrays(int depth) {
-      Object? inner = <Object?>[];
+      Object? inner = [1];
       for (var i = 2; i < depth; i++) {
         inner = [inner];
       }
@@ -99,8 +120,9 @@ void main() {
   });
 
   test('a Coding.system that is not a string, in a bound code', () async {
-    // Observation.status is a code; Observation.category a bound
-    // CodeableConcept, here with a number for its system.
+    // Observation.category is a bound CodeableConcept; its system here a
+    // number. HL7's JsonParser (policy EVERYTHING):
+    // ERROR_PARSING_JSON_THE_PRIMITIVE_VALUE_MUST_BE_A_STRING.
     final r = await errors(
       jsonEncode({
         'resourceType': 'Observation',
@@ -115,6 +137,66 @@ void main() {
         ],
       }),
     );
-    expect(r, isNotEmpty);
+    expect(
+      r,
+      contains('Error parsing JSON: the primitive value must be a string'),
+    );
+  });
+
+  test('an extension url that is not a string, under a pattern', () async {
+    // A Patient profile whose name has a pattern holding one extension;
+    // the instance's extension has a number for its url, so the pattern's
+    // extension is not found (HL7's checkFixedValue,
+    // "Extension count mismatch: unable to find extension").
+    final sd =
+        fhirJsonDecode(
+                File(
+                  'test/fixtures/r4b/StructureDefinition-Patient.json',
+                ).readAsStringSync(),
+              )
+              as Map<String, dynamic>
+          ..['url'] = 'http://example.org/pattern-name-extension'
+          ..['derivation'] = 'constraint'
+          ..['baseDefinition'] =
+              'http://hl7.org/fhir/StructureDefinition/Patient'
+          ..remove('differential');
+    for (final e
+        in ((sd['snapshot'] as Map<String, dynamic>)['element']
+                as List<dynamic>)
+            .cast<Map<String, dynamic>>()) {
+      if (e['id'] == 'Patient.name') {
+        e['patternHumanName'] = {
+          'extension': [
+            {'url': 'http://example.org/e', 'valueString': 'x'},
+          ],
+        };
+      }
+    }
+    cache.see(JsonNode.resource(sd));
+    final r = await errors(
+      jsonEncode({
+        'resourceType': 'Patient',
+        'meta': {
+          'profile': ['http://example.org/pattern-name-extension'],
+        },
+        'name': [
+          {
+            'family': 'Ng',
+            'extension': [
+              {'url': 12, 'valueString': 'x'},
+            ],
+          },
+        ],
+      }),
+    );
+    expect(
+      r,
+      contains(
+        contains(
+          'Extension count mismatch: unable to find extension: '
+          'http://example.org/e',
+        ),
+      ),
+    );
   });
 }

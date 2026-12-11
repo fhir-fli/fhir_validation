@@ -10,20 +10,26 @@
 // applies one to four mutations, to the text or to the decoded JSON, and
 // validates it.
 //
-// What counts as a finding: validateFhirString throwing anything (a
-// validator reports bad input as results; it never fails on it), and a
-// case slower than --slow seconds (default 120; HL7's validator_cli
-// 7.0.10 took 32 s to validate one 7 MB mutated Bundle, and this one 46 s,
-// so time alone grows with size and only a stall is a finding). Inputs
-// are kept under 10 MB. Each finding is written
-// as it is found: <out>/<kind>-<n>.json (the input) and .txt (the error
-// and stack), with a line in <out>/findings.tsv. Findings are grouped by
-// error type and the first stack frame in this package; only the first
-// of each group is kept. <out>/current.json is the case being run, so a
-// hang that the outer `timeout` kills leaves its input behind.
-// <out>/progress.tsv gets a line every 100 cases.
+// What counts as a finding:
+// - threw: validateFhirString throwing anything (a validator reports bad
+//   input as results; it never fails on it). Grouped by error type and
+//   the first stack frame in this package; the first of each group kept.
+// - slow: a case slower than --slow seconds (default 120; HL7's
+//   validator_cli 7.0.10 took 32 s to validate one 7 MB mutated Bundle,
+//   and this one 46 s, so time alone grows with size and only a stall is
+//   a finding). The first of each seed file kept.
+// - died: the process ended inside a case (out of memory, a stall the
+//   outer `timeout` killed). <out>/current.json is the case being run,
+//   written before it starts and removed when the run ends cleanly; a run
+//   that finds one left behind records it as died before it starts.
+//   tool/fuzz/fuzz.sh restarts the fuzzer until its time is up.
+// Each finding is written as it is found: <out>/<kind>-<n>.json (the
+// input) and .txt (the error and stack, or the time), with a line in
+// <out>/findings.tsv. <out>/progress.tsv gets a line every 100 cases.
+// Inputs are kept under 10 MB.
 //
-// Deterministic for a given --seed, seed directory and package.
+// Deterministic for a given --seed, run number (the count of runs already
+// in <out>), seed directory and package.
 
 import 'dart:convert';
 import 'dart:io';
@@ -51,7 +57,6 @@ Future<void> main(List<String> argv) async {
     exit(64);
   }
   final seconds = int.parse(flag('seconds') ?? '600');
-  final random = Random(int.parse(flag('seed') ?? '1'));
   final slow = Duration(seconds: int.parse(flag('slow') ?? '120'));
   final out = Directory(args[2])..createSync(recursive: true);
 
@@ -60,11 +65,15 @@ Future<void> main(List<String> argv) async {
     final j = _decode(f);
     if (j != null && j['url'] is String) cache.see(JsonNode.resource(j));
   }
+  // A seed at or over the input cap could never be mutated: every case
+  // made from it would be the seed itself (HL7's 20 MB
+  // Bundle-dataelements.json was run unmutated 1 time in 7,144 cases).
   final seeds = [
     for (final f in _jsonFiles(args[1]))
-      if (_decode(f) case final Map<String, dynamic> j
-          when j['resourceType'] is String)
-        f.readAsStringSync(),
+      if (f.lengthSync() < _maxInput)
+        if (_decode(f) case final Map<String, dynamic> j
+            when j['resourceType'] is String)
+          (f.uri.pathSegments.last, f.readAsStringSync()),
   ];
   stderr.writeln('${seeds.length} seeds');
 
@@ -75,13 +84,33 @@ Future<void> main(List<String> argv) async {
   final progress = File('${out.path}/progress.tsv').openSync(
     mode: FileMode.append,
   );
+  // Each run after the first goes on from another random seed, so a
+  // restart after a died case does not make the same cases again.
+  final run =
+      File(
+        '${out.path}/progress.tsv',
+      ).readAsLinesSync().where((l) => l.startsWith('start\t')).length;
+  progress
+    ..writeStringSync('start\t$run\n')
+    ..flushSync();
+  final random = Random(int.parse(flag('seed') ?? '1') * 1000 + run);
   final current = File('${out.path}/current.json');
-  final groups = <String>{};
+  final groups = <String>{
+    for (final line in File('${out.path}/findings.tsv').readAsLinesSync())
+      if (line.split('\t') case [_, _, _, _, final group]) group,
+  };
+  var kept = groups.length;
+  if (current.existsSync()) {
+    kept++;
+    current.renameSync('${out.path}/died-$kept.json');
+    findings
+      ..writeStringSync('died-$kept\t\t\t\tdied $kept\n')
+      ..flushSync();
+  }
   final clock = Stopwatch()..start();
   var cases = 0;
-  var kept = 0;
   while (clock.elapsed.inSeconds < seconds) {
-    final seed = seeds[random.nextInt(seeds.length)];
+    final (seedName, seed) = seeds[random.nextInt(seeds.length)];
     final input = _mutate(seed, random);
     current.writeAsStringSync(input, flush: true);
     final timer = Stopwatch()..start();
@@ -103,12 +132,13 @@ Future<void> main(List<String> argv) async {
     }
     cases++;
     if (kind != null) {
-      final group = '$kind ${_groupOf(detail!)}';
+      final group =
+          kind == 'slow' ? 'slow $seedName' : '$kind ${_groupOf(detail!)}';
       if (groups.add(group)) {
         kept++;
         final name = '$kind-$kept';
         File('${out.path}/$name.json').writeAsStringSync(input, flush: true);
-        File('${out.path}/$name.txt').writeAsStringSync(detail, flush: true);
+        File('${out.path}/$name.txt').writeAsStringSync(detail!, flush: true);
         findings
           ..writeStringSync(
             '$name\t$cases\t${timer.elapsedMilliseconds}\t${input.length}\t'
@@ -128,15 +158,23 @@ Future<void> main(List<String> argv) async {
   progress
     ..writeStringSync('done\t$cases\t$kept\t${groups.length}\n')
     ..flushSync();
+  current.deleteSync();
   findings.closeSync();
   progress.closeSync();
   exit(0);
 }
 
-Iterable<File> _jsonFiles(String dir) =>
-    Directory(dir).listSync().whereType<File>().where(
-      (f) => f.path.endsWith('.json') && !f.path.endsWith('package.json'),
-    );
+/// The JSON files in [dir], by name, so a run does not depend on the
+/// order the file system lists them in.
+List<File> _jsonFiles(String dir) =>
+    Directory(dir)
+        .listSync()
+        .whereType<File>()
+        .where(
+          (f) => f.path.endsWith('.json') && !f.path.endsWith('package.json'),
+        )
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
 
 Map<String, dynamic>? _decode(File f) {
   try {
@@ -304,14 +342,30 @@ String _mutateJson(String text, Random random) {
         container['_$key'] = _oddValue(random);
       }
     case 7: // a long list
-      set(List<Object?>.filled(2000 + random.nextInt(3000), _oddValue(random)));
+      // Its value short: 5,000 copies of a 100,000-character string would
+      // be built before the size cap could refuse them.
+      final value = _oddValue(random);
+      set(
+        List<Object?>.filled(
+          2000 + random.nextInt(3000),
+          value is String && value.length > 100
+              ? value.substring(0, 100)
+              : value,
+        ),
+      );
     default: // the resource held inside itself
       if (root is Map<String, dynamic>) {
-        set(jsonDecode(jsonEncode(root)));
+        set(jsonDecode(_encode(root)));
       }
   }
-  return jsonEncode(root);
+  return _encode(root);
 }
+
+/// [json] as text. A number past a double's range (1e999 made by a text
+/// mutation) decodes to infinity, which JSON cannot hold: written as the
+/// largest double instead.
+String _encode(Object? json) =>
+    JsonEncoder((o) => o is double ? double.maxFinite : o).convert(json);
 
 const _resourceTypes = [
   'Patient',

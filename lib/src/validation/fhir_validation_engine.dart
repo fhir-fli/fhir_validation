@@ -4,6 +4,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart' show typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
+import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:http/http.dart';
 
 /// A modular FHIR Validator over one version's [ValidationModel].
@@ -119,13 +120,14 @@ class FhirValidationEngine {
       );
     }
     final resourceType = structureToValidate['resourceType'];
-    // HL7's JsonParser: RESOURCETYPE_PROPERTY_WRONG_TYPE, with the JSON
-    // type's name as JsonElementType.toName gives it (fatal there).
-    if (resourceType != null && resourceType is! String) {
+    // HL7's JsonParser: RESOURCETYPE_PROPERTY_WRONG_TYPE (fatal there) for
+    // a resourceType present with any JSON type but a string, null
+    // included: HL7's rt is then a JsonNull, not absent.
+    if (structureToValidate.containsKey('resourceType') &&
+        resourceType is! String) {
       return results..addResult(
         null,
-        "The JSON element 'resourceType' has the wrong JSON type: "
-        '${_jsonTypeName(resourceType)}',
+        resourceTypeWrongType(jsonTypeName(resourceType)),
         Severity.error,
       );
     }
@@ -207,16 +209,6 @@ class FhirValidationEngine {
     return results;
   }
 }
-
-/// The name HL7's JsonElementType.toName gives the JSON type of [value].
-String _jsonTypeName(Object? value) => switch (value) {
-  null => 'Null',
-  bool() => 'Boolean',
-  num() => 'Number',
-  String() => 'String',
-  List<dynamic>() => 'Array',
-  _ => 'Object',
-};
 
 /// HL7's JsonParser.MAX_JSON_DEPTH.
 const _maxJsonDepth = 500;

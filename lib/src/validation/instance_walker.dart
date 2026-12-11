@@ -3,6 +3,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
     show ConceptIndex, FHIRPathEngine, codeInFilter, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
 
 /// The checks one walk of an instance makes.
@@ -284,7 +285,19 @@ class _Walker {
     final type = _property(node, 'resourceType');
     if (type is! String) {
       if (_does(InstanceCheck.structure)) {
-        _error(node, 'ResourceType is missing', null);
+        final present = node.getPropertyNode('resourceType');
+        _error(
+          node,
+          present == null
+              ? 'ResourceType is missing'
+              // HL7's JsonParser.parseResource.
+              : resourceTypeWrongType(switch (present) {
+                LiteralNode(:final value) => jsonTypeName(value),
+                ArrayNode() => 'Array',
+                _ => 'Object',
+              }),
+          null,
+        );
       }
       return;
     }
@@ -924,7 +937,13 @@ class _Walker {
         }
         continue;
       }
-      await _checkLiteral(definitions, element, type, item);
+      await _checkLiteral(
+        definitions,
+        element,
+        type,
+        item,
+        value: structure ? _asJsonTypeOf(element, type, item) : item.value,
+      );
     }
     // fixed[x] and pattern[x] on each value, with the id and extensions its
     // partner carries; a value given by its partner alone is still there.
@@ -962,15 +981,68 @@ class _Walker {
     }
   }
 
+  /// [node]'s value, after checking its JSON type against the primitive's
+  /// as HL7's JsonParser does under policy EVERYTHING (org.hl7.fhir.r5
+  /// elementmodel.JsonParser, parseChildPrimitiveInstance): a boolean is a
+  /// JSON boolean (ERROR_PARSING_JSON_THE_PRIMITIVE_VALUE_MUST_BE_A_BOOLEAN),
+  /// integer, unsignedInt, positiveInt and decimal a JSON number (_NUMBER),
+  /// any other a JSON string (_STRING). HL7 then takes the value as its
+  /// text (p.asString()) and checks that; so is it here, read back as the
+  /// type the primitive wants where it can be.
+  Object? _asJsonTypeOf(ElementNode element, String type, LiteralNode node) {
+    final value = node.value;
+    final fhirType = _fhirTypeOf(element, type);
+    final String? wanted;
+    if (fhirType == 'boolean') {
+      wanted = value is bool ? null : 'boolean';
+    } else if (const {
+      'integer',
+      'unsignedInt',
+      'positiveInt',
+      'decimal',
+    }.contains(fhirType)) {
+      wanted = value is num ? null : 'number';
+    } else {
+      wanted = value is String ? null : 'string';
+    }
+    if (wanted == null) return value;
+    results.addResult(
+      node,
+      'Error parsing JSON: the primitive value must be a $wanted',
+      Severity.error,
+    );
+    final text = value is String ? value : node.raw ?? '$value';
+    return switch (wanted) {
+      'boolean' => switch (text) {
+        'true' => true,
+        'false' => false,
+        _ => text,
+      },
+      'number' => num.tryParse(text) ?? text,
+      _ => text,
+    };
+  }
+
   Future<void> _checkLiteral(
     Definitions definitions,
     ElementNode element,
     String type,
-    LiteralNode node,
-  ) async {
-    final Object? value = node.value;
+    LiteralNode node, {
+    required Object? value,
+  }) async {
     final primitive = _primitiveName(type);
     if (_does(InstanceCheck.structure)) {
+      if (primitive == 'boolean' && value is! bool) {
+        // HL7's checkPrimitive: TYPE_SPECIFIC_CHECKS_DT_BOOLEAN_VALUE on
+        // the value's text; the rule failing, the type's regex is not
+        // checked (`ok && ...`), and nothing else applies to a boolean.
+        results.addResult(
+          node,
+          "Boolean values must be 'true' or 'false'",
+          Severity.error,
+        );
+        return;
+      }
       if (model?.isValidPrimitive(primitive, value) == false) {
         results.addResult(
           node,
