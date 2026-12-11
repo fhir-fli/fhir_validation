@@ -794,6 +794,212 @@ void main() {
           expect(errors(r), isNot(contains(contains('Slicing cannot be'))));
         },
       );
+
+      group('ofType() on a choice, and a sliced starting element', () {
+        const ucum = 'http://example.org/StructureDefinition/ucum-quantity';
+        const byUnit = 'http://example.org/StructureDefinition/by-unit';
+        const byUnitOpen = 'http://example.org/StructureDefinition/by-unit-x';
+        const resliced = 'http://example.org/StructureDefinition/resliced';
+        const unsure = 'http://example.org/StructureDefinition/unsure';
+        Map<String, dynamic> component(String url, String discriminator) =>
+            profile(url, 'Observation', [
+              {
+                'id': 'Observation.component',
+                'path': 'Observation.component',
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': discriminator},
+                  ],
+                  'rules': 'closed',
+                },
+              },
+              {
+                'id': 'Observation.component:q',
+                'path': 'Observation.component',
+                'sliceName': 'q',
+              },
+              {
+                'id': 'Observation.component:q.value[x]',
+                'path': 'Observation.component.value[x]',
+                'type': [
+                  {
+                    'code': 'Quantity',
+                    'profile': [ucum],
+                  },
+                  {'code': 'string'},
+                ],
+              },
+            ]);
+        // A slice that is itself sliced is kept in a published snapshot
+        // only: HL7's generator drops the slicing (validator_cli 7.0.10
+        // snapshot, 2026-12-10), as ours does. So this one is a snapshot,
+        // the base Patient's with the slices put in after identifier.
+        Map<String, dynamic> identifiers(String url, int resliceMin) {
+          final patient =
+              fhirJsonDecode(
+                    File(
+                      'test/fixtures/r4b/StructureDefinition-Patient.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, dynamic>;
+          final snapshot = <Map<String, dynamic>>[];
+          for (final e in (patient['snapshot'] as Map)['element'] as List) {
+            final element = e as Map<String, dynamic>;
+            if (element['id'] != 'Patient.identifier') {
+              snapshot.add(element);
+              continue;
+            }
+            snapshot.addAll([
+              {
+                ...element,
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': 'system'},
+                  ],
+                  'rules': 'closed',
+                },
+              },
+              {
+                ...element,
+                'id': 'Patient.identifier:a',
+                'sliceName': 'a',
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': 'value'},
+                  ],
+                  'rules': 'open',
+                },
+              },
+              {
+                ...element,
+                'id': 'Patient.identifier:a/r',
+                'sliceName': 'a/r',
+                'min': resliceMin,
+              },
+              {
+                'id': 'Patient.identifier:a/r.system',
+                'path': 'Patient.identifier.system',
+                'min': 0,
+                'max': '1',
+                'type': [
+                  {'code': 'uri'},
+                ],
+                'fixedUri': 'urn:r',
+              },
+            ]);
+          }
+          return {
+            ...profile(url, 'Patient', const []),
+            'snapshot': {'element': snapshot},
+          }..remove('differential');
+        }
+
+        cache
+          ..see(
+            JsonNode.resource(
+              profile(ucum, 'Quantity', [
+                {
+                  'id': 'Quantity.system',
+                  'path': 'Quantity.system',
+                  'fixedUri': 'http://unitsofmeasure.org',
+                },
+              ]),
+            ),
+          )
+          ..see(
+            JsonNode.resource(
+              component(byUnit, 'value.ofType(Quantity).system'),
+            ),
+          )
+          ..see(JsonNode.resource(component(byUnitOpen, 'value.system')))
+          ..see(JsonNode.resource(identifiers(resliced, 1)))
+          ..see(JsonNode.resource(identifiers(unsure, 0)));
+
+        Map<String, dynamic> observation(String url, String system) => {
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          'component': [
+            {
+              'code': {'text': 'y'},
+              'valueQuantity': {'value': 1, 'system': system, 'code': 'mg'},
+            },
+          ],
+        };
+        Map<String, dynamic> patient(String url, String system) => {
+          'resourceType': 'Patient',
+          'meta': {
+            'profile': [url],
+          },
+          'identifier': [
+            {'system': system, 'value': '1'},
+          ],
+        };
+
+        test('ofType() keeps the type it chose (getTypes)', () async {
+          // value[x] keeps two types and no type slice: ofType(Quantity)
+          // narrows it to Quantity, whose profile fixes system.
+          expect(
+            errors(
+              await validate(
+                observation(byUnit, 'http://unitsofmeasure.org'),
+              ),
+            ),
+            isEmpty,
+          );
+          expect(
+            errors(await validate(observation(byUnit, 'urn:other'))),
+            contains(contains('does not match any known slice')),
+          );
+        });
+        test('without ofType(), two types and no children is an error', () {
+          return validate(observation(byUnitOpen, 'urn:other')).then(
+            (r) => expect(
+              errors(r),
+              contains(
+                contains(
+                  'Error in discriminator at '
+                  'Observation.component:q.value[x]: no children, 2 types',
+                ),
+              ),
+            ),
+          );
+        });
+        test('a resliced slice goes on from its reslice with min > 0', () {
+          // pickMandatorySlice over getSliceList: identifier:a is sliced,
+          // so system is read from identifier:a/r (min 1).
+          return Future.wait([
+            validate(patient(resliced, 'urn:r')),
+            validate(patient(resliced, 'urn:other')),
+          ]).then((r) {
+            expect(errors(r[0]), isNot(contains(contains('Slicing'))));
+            expect(
+              errors(r[0]),
+              isNot(contains(contains('does not match any known slice'))),
+            );
+            expect(
+              errors(r[1]),
+              contains(contains('does not match any known slice')),
+            );
+          });
+        });
+        test('a sliced slice with no reslice of min > 0 is an error', () {
+          return validate(patient(unsure, 'urn:r')).then(
+            (r) => expect(
+              errors(r),
+              contains(
+                contains(
+                  'Error in discriminator at Patient.identifier:a: found a '
+                  'sliced element',
+                ),
+              ),
+            ),
+          );
+        });
+      });
     },
   );
 }

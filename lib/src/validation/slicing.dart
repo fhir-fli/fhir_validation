@@ -336,6 +336,10 @@ class SliceTests {
   /// choice's type slice, `resolve()` the reference's target profile.
   Future<DefinitionAt?> _definitionAt(DefinitionAt start, String path) async {
     var at = start;
+    // The type an ofType() step chose on an element of several types and
+    // no type slice: HL7 carries it in a TypedElementDefinition, whose
+    // getTypes() then gives that type alone.
+    String? onlyType;
     for (final step in _steps(path)) {
       // A name step from a sliced element goes on from its first slice
       // with min > 0 (pickMandatorySlice over getSliceList;
@@ -354,12 +358,14 @@ class SliceTests {
             'element while resolving the fixed value for one of the slices',
           );
         }
+        // A new TypedElementDefinition: no type carried over.
         at = (definitions: at.definitions, element: mandatory);
+        onlyType = null;
       }
       if (step == r'$this') continue;
       final DefinitionAt? next;
       try {
-        next = await _step(at, step);
+        next = await _step(at, step, onlyType: onlyType);
       } on _NotResolved {
         return null;
       }
@@ -369,12 +375,23 @@ class SliceTests {
           "find $step (src = '$path')",
         );
       }
+      final ofType = RegExp(r'^ofType\(([^)]*)\)$').firstMatch(step);
+      onlyType =
+          ofType != null &&
+                  identical(next.element, at.element) &&
+                  at.element.types.length > 1
+              ? ofType.group(1)!.split('.').last
+              : null;
       at = next;
     }
     return at;
   }
 
-  Future<DefinitionAt?> _step(DefinitionAt at, String step) async {
+  Future<DefinitionAt?> _step(
+    DefinitionAt at,
+    String step, {
+    String? onlyType,
+  }) async {
     final extension = RegExp(r"^extension\('([^']*)'\)$").firstMatch(step);
     if (extension != null) {
       final url = extension.group(1)!;
@@ -445,7 +462,7 @@ class SliceTests {
             definitions.byId[reference.substring(reference.indexOf('#') + 1)];
         children = target == null ? const [] : _childMap(definitions, target);
       } else {
-        definitions = await _structureByType(at.element);
+        definitions = await _structureByType(at.element, onlyType: onlyType);
         final root = rootOf(definitions);
         children = root == null ? const [] : _childMap(definitions, root);
       }
@@ -460,8 +477,14 @@ class SliceTests {
 
   /// FHIRPathEngine.fetchStructureByType: the profile the element's one
   /// type names, else that type, in HL7's words when there is none.
-  Future<Definitions> _structureByType(ElementNode element) async {
-    final types = element.types;
+  Future<Definitions> _structureByType(
+    ElementNode element, {
+    String? onlyType,
+  }) async {
+    final types = [
+      for (final t in element.types)
+        if (onlyType == null || t.code == onlyType) t,
+    ];
     final id = idOf(element);
     if (types.isEmpty) {
       throw SlicingException(

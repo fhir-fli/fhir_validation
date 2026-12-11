@@ -10,7 +10,9 @@
   reslices included); an element with no children of its own goes on
   through its type's profile (fetchStructureByType, with HL7's errors
   when it has no type, several types or several profiles); `ofType(T)`
-  on an element without type T reaches nothing, and is no error.
+  on an element without type T reaches nothing, and is no error; on an
+  element of several types it keeps T for the next step
+  (TypedElementDefinition).
 - An element whose profile spells out children but leaves a choice of
   types open also takes the children of the value's own type, reported
   from the profile (InstanceValidator.validateElement, mergeChildLists).
