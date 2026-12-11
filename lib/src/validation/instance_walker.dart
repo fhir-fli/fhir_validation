@@ -5,6 +5,7 @@ import 'package:fhir_path/fhir_path.dart'
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
+import 'package:fhir_validation/src/validation/logical_paths.dart';
 
 /// The checks one walk of an instance makes.
 enum InstanceCheck {
@@ -214,10 +215,8 @@ class _Walker {
   Expando<bool> _isExtension = Expando('extension');
 
   /// Where each object stands, as HL7's NodeStack.getLogicalPaths gives it
-  /// (hapifhir/org.hl7.fhir.core 89a4df6d): its path from each type it is
-  /// inside, and its own type, without indexes (`Patient.name`,
-  /// `HumanName`). An extension's context is matched against these.
-  Expando<Set<String>> _logical = Expando('logical paths');
+  /// (logical_paths.dart). An extension's context is matched against these.
+  Expando<LogicalPaths> _logical = Expando('logical paths');
 
   /// The object each object is a value in.
   Expando<ObjectNode> _parentOf = Expando('parent');
@@ -425,12 +424,10 @@ class _Walker {
     }
     if (isResource) {
       final type = _property(node, 'resourceType');
-      _logical[node] = {
-        ...?_logical[node],
-        if (type is String) type else definitionPath,
-      };
+      final path = type is String ? type : definitionPath;
+      _logical[node] = _logical[node]?.adding(path) ?? LogicalPaths({path});
     } else {
-      _logical[node] ??= {definitionPath};
+      _logical[node] ??= LogicalPaths({definitionPath});
     }
     // The definitions inside this one, by id: the slices of an element come
     // after it, and are matched to values below, after the element is.
@@ -574,17 +571,14 @@ class _Walker {
   ) {
     final type = _typeOf(element, name, definitions);
     final tail = element.path.substring(element.path.lastIndexOf('.') + 1);
-    final from = _logical[owner] ?? const <String>{};
-    final paths = <String>{
-      for (final lp in from)
-        if (_isRealPath(lp, tail)) ...[
-          '$lp.$tail',
-          if (tail.endsWith('[x]') && type != null) ...[
-            '$lp.${tail.substring(0, tail.length - 3)}.ofType($type)',
-            '$lp.$name',
-          ],
-        ],
-    };
+    final from = _logical[owner];
+    final steps = [
+      tail,
+      if (tail.endsWith('[x]') && type != null) ...[
+        '${tail.substring(0, tail.length - 3)}.ofType($type)',
+        name,
+      ],
+    ];
     final reference = element.contentReference;
     for (final property in properties) {
       final value = property?.value;
@@ -593,34 +587,24 @@ class _Walker {
       for (final item in items) {
         if (item is! ObjectNode) continue;
         final resourceType = _property(item, 'resourceType');
-        _logical[item] ??= {
-          ...paths,
-          if (reference != null)
-            reference.substring(reference.indexOf('#') + 1)
-          else if (resourceType is String)
-            resourceType
-          else if (type != null)
-            type,
-        };
+        _logical[item] ??= LogicalPaths.under(
+          from,
+          tail: tail,
+          steps: steps,
+          own: {
+            if (reference != null)
+              reference.substring(reference.indexOf('#') + 1)
+            else if (resourceType is String)
+              resourceType
+            else if (type != null)
+              type,
+          },
+        );
         _parentOf[item] ??= owner;
         _elementOf[item] ??= element;
       }
     }
   }
-
-  /// NodeStack.isRealPath: under an abstract type only its own elements.
-  static bool _isRealPath(String lp, String t) => switch (lp) {
-    'Element' => t == 'id' || t == 'extension',
-    'BackboneElement' || 'BackboneType' => t == 'modifierExtension',
-    'Resource' => const {'id', 'meta', 'implicitRules', 'language'}.contains(t),
-    'DomainResource' => const {
-      'text',
-      'contained',
-      'extension',
-      'modifierExtension',
-    }.contains(t),
-    _ => true,
-  };
 
   /// The element of [children] that a property named [name] is: the one of
   /// that name, or a choice of type `x[x]` whose type the name ends with.
@@ -1795,8 +1779,10 @@ class _Walker {
       'ElementDefinition.pattern',
       'ElementDefinition.fixed',
     };
-    if (logical.any(anywhere.contains)) return;
-    final plist = logical.toList()..sort();
+    if (anywhere.any(logical.contains)) return;
+    // The extension urls an `extension` context adds to the list, after
+    // the paths, as HL7 adds them to plist.
+    final extras = <String>[];
     final contexts = <String>[];
     final isResource = _property(container, 'resourceType') is String;
     var ok = false;
@@ -1818,14 +1804,31 @@ class _Walker {
           } else if (en == 'Resource' && isResource) {
             ok = true;
           } else if (en == 'CanonicalResource' &&
-              plist.any(_canonicalResourceNames.contains)) {
+              (_canonicalResourceNames.any(logical.contains) ||
+                  extras.any(_canonicalResourceNames.contains))) {
             ok = true;
-          } else if (profile == null && await _hasElementName(plist, en)) {
+          } else if (profile == null &&
+              await _hasElementName([
+                ...logical.where(couldBeElementName(en)),
+                ...extras,
+              ], en)) {
             ok = true;
           }
           if (!ok &&
               await _contextProfileHolds(extension, url, expression, profile)) {
-            for (final p in plist) {
+            // Only a path with en's parts after its first can be en, or
+            // en with its first part a type the path's first part
+            // specialises.
+            final rest = en.split('.').sublist(1);
+            bool sameRest(List<String> parts) {
+              if (parts.length - 1 > rest.length) return false;
+              for (var i = 1; i < parts.length; i++) {
+                if (parts[i] != rest[i - 1]) return false;
+              }
+              return true;
+            }
+
+            for (final p in [...logical.where(sameRest), ...extras]) {
               if (ok) break;
               if (p == en) {
                 ok = true;
@@ -1868,7 +1871,7 @@ class _Walker {
           if (expression == ext) {
             ok = true;
           } else if (ext != null) {
-            plist.add(ext);
+            extras.add(ext);
           }
         case 'fhirpath':
           // Not evaluated: taken as met.
@@ -1882,6 +1885,15 @@ class _Walker {
       // extensionUrlVersioned: the url, then " v" and the version.
       final version = definition.getChildByName('version')?.primitiveValue;
       final named = version == null ? url : '$url v$version';
+      // HL7 lists every path, and ran out of memory building them for an
+      // element 14 choices deep (logical_paths.dart). Past [_listedPaths]
+      // the list says "more than 100000 paths" in place of them. The limit
+      // is this package's; HL7 has none.
+      final listed = logical.listed(_listedPaths);
+      final plist = [
+        if (listed != null) ...listed else 'more than $_listedPaths paths',
+        ...extras,
+      ];
       _error(
         extension,
         isModifier
@@ -3235,3 +3247,6 @@ bool _isJavaWhitespace(int c) =>
     c == 0x2029 ||
     c == 0x205F ||
     c == 0x3000;
+
+/// How many paths an extension-context message lists.
+const int _listedPaths = 100000;
