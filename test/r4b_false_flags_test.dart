@@ -680,7 +680,9 @@ void main() {
         'resourceType': 'Patient',
         '_birthDate': {'id': 'x'},
       });
-      expect(errors(r), contains(startsWith('Patient._birthDate: ')));
+      // validator_cli 7.0.10 (-version 4.3.0) reports it where the element
+      // is, Patient.birthDate: HL7 joins `birthDate` and `_birthDate`.
+      expect(errors(r), contains(startsWith('Patient.birthDate: ')));
       expect(errors(r), contains(contains('(ele-1)')));
     });
 
@@ -807,8 +809,11 @@ void main() {
           ],
         },
       });
+      // validator_cli 7.0.10 (-version 4.3.0): at Patient.id, the
+      // container (checkExtensionContext's containerStack), with `id` and
+      // `_id` one element.
       const message =
-          'Patient._id.extension[0]: Extensions are not allowed on '
+          'Patient.id: Extensions are not allowed on '
           "Resource.id ('$dar')";
       expect(contextErrors(r), [message]);
     });

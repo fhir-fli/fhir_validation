@@ -17,6 +17,9 @@ Future<ValidationResults> validateInvariants({
   Map<String, ElementNode>? elements,
   PropertyNode? partner,
   Future<FHIRPathEngine>? engine,
+  // Positions of a repeating primitive that HL7's parser did not read
+  // (JsonParser.parseChildPrimitiveInstance): no element, so no context.
+  Set<int> skip = const {},
 }) async {
   final constraints = element.constraints;
   if (constraints.isEmpty) return results;
@@ -72,6 +75,7 @@ Future<ValidationResults> validateInvariants({
       // A null with no `_name` part beside it is not a value; the structure
       // checks report it.
       if (v == null && p == null) continue;
+      if (skip.contains(i)) continue;
       final itemNode =
           v != null || partnerOnly
               ? _itemNode(node, i)

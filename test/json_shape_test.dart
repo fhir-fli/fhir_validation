@@ -142,4 +142,85 @@ void main() {
       );
     });
   });
+
+  // Each expectation is validator_cli 7.0.10's (-version 4.3.0) for the
+  // same JSON, its errors only (the dom-6 and best-practice warnings left
+  // out).
+  group('what is not read', () {
+    test('is not counted toward a minimum', () async {
+      expect(
+        await errors(
+          '{"resourceType":"Observation","status":{"x":1},'
+          '"code":{"text":"a"}}',
+        ),
+        [
+          (
+            'Observation.status',
+            'This property must be a simple value, not an Object (status at '
+                'Observation.status)',
+          ),
+          (
+            'Observation.status',
+            'Observation.status: minimum required = 1, but only found 0',
+          ),
+        ],
+      );
+    });
+    test('has no constraints checked, at its position', () async {
+      expect(
+        await errors(
+          '{"resourceType":"Patient","name":[{"family":"A",'
+          '"given":["a",{"x":1}],"_given":[null,"bad"]}]}',
+        ),
+        [
+          (
+            'Patient.name[0].given',
+            'This property must be a simple value, not an Object (given at '
+                'Patient.name[0].given)',
+          ),
+        ],
+      );
+    });
+  });
+  group("a partner's problems are the element's", () {
+    test('an array beside a single value', () async {
+      expect(
+        await errors(
+          '{"resourceType":"Patient","gender":"male","_gender":[{}]}',
+        ),
+        [
+          (
+            'Patient.gender',
+            'This property must be an object, not an Array (gender at '
+                'Patient.gender)',
+          ),
+        ],
+      );
+    });
+    test('a partner alone', () async {
+      expect(await errors('{"resourceType":"Patient","_birthDate":"x"}'), [
+        (
+          'Patient.birthDate',
+          'This property must be an object, not a Primitive property '
+              '(birthDate at Patient.birthDate)',
+        ),
+      ]);
+    });
+    test("inside it: the parser's with no index, the rest with one", () async {
+      expect(
+        await errors(
+          '{"resourceType":"Patient","name":[{"family":"A","given":["a"],'
+          '"_given":[{},{"id":"x"}]}]}',
+        ),
+        [
+          ('Patient.name[0].given', 'Object must have some content'),
+          (
+            'Patient.name[0].given[1]',
+            'Invariant violation: All FHIR elements must have a @value or '
+                'children (ele-1)',
+          ),
+        ],
+      );
+    });
+  });
 }

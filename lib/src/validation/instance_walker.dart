@@ -275,6 +275,26 @@ class _Walker {
         Severity.error,
       );
 
+  /// [_parseError] at [path], which is not [node]'s own: a primitive's
+  /// element path when the problem is in its `_name` partner.
+  void _parseErrorAt(Node node, String path, String message, String? url) {
+    final to = _parsedTo ?? results;
+    final text = withUrlIfExists(message, url);
+    if (to.results.any((e) => e.path == path && e.diagnostics == text)) {
+      return;
+    }
+    final at = ValidationDiagnostics.create(node, text, Severity.error);
+    to.results.add(
+      ValidationDiagnostics(
+        path,
+        text,
+        Severity.error,
+        line: at.line,
+        column: at.column,
+      ),
+    );
+  }
+
   /// A walker over the same run making [other] checks, sharing what this
   /// one has looked up.
   _Walker _withChecks(Set<InstanceCheck> other) =>
@@ -958,7 +978,12 @@ class _Walker {
     Definitions definitions,
     bool primitive, {
     PropertyNode? main,
+    bool report = true,
   }) {
+    void problem(Node at, String message) {
+      if (report) _parseError(at, message, definitions.url);
+    }
+
     final value = property.value;
     final list = _isList(element);
     if (value == null || list == null) return true;
@@ -969,43 +994,79 @@ class _Walker {
         // HL7's THIS_BASE_PROPERTY_MUST_BE_AN_ARRAY_NOT_, at the value's
         // path, describing the value's JSON (parseChildPrimitive passes
         // describe(main.getValue())).
-        _parseError(
+        problem(
           main ?? property,
           'This base property must be an Array, not '
           '${_describe(main?.value ?? value)}',
-          definitions.url,
         );
         return false;
       }
       if (value is! ArrayNode) {
-        _parseError(
+        problem(
           property,
           'The property $name must be a JSON Array, not ${_describe(value)} '
           '(at ${owner.path})',
-          definitions.url,
         );
         return false;
       } else if (value.children.isEmpty) {
-        _parseError(
+        problem(
           property,
           'Array cannot be empty - the property should not be present if it '
           'has no values',
-          definitions.url,
         );
       }
     } else if (value is ArrayNode) {
-      _parseError(
+      problem(
         property,
         primitive
             ? 'This property must be a simple value, not an Array '
                 '($name at ${property.path})'
             : 'This property must be an object, not an Array '
                 '($name at ${owner.path})',
-        definitions.url,
       );
       return false;
     }
     return true;
+  }
+
+  /// Whether a primitive's value and `_` partner both have the JSON shape
+  /// HL7's JsonParser.parseChildPrimitive reads; a primitive that has not
+  /// is reported (when [report]) and not read at all.
+  bool _primitiveShaped(
+    ObjectNode owner,
+    ElementNode element,
+    Definitions definitions,
+    PropertyNode? valueProperty,
+    PropertyNode? partner, {
+    bool report = true,
+  }) {
+    final valueShaped =
+        valueProperty == null ||
+        _checkShape(
+          owner,
+          valueProperty,
+          element,
+          definitions,
+          true,
+          report: report,
+        );
+    // Only a repeating element's partner has its shape checked here
+    // (parseChildPrimitive's isJsonList branch); a single value's partner
+    // is looked at by parseChildPrimitiveInstance, once the value is sound
+    // (`else if`), in [_positions].
+    final partnerShaped =
+        partner == null ||
+        _isList(element) != true ||
+        _checkShape(
+          owner,
+          partner,
+          element,
+          definitions,
+          false,
+          main: valueProperty,
+          report: report,
+        );
+    return valueShaped && partnerShaped;
   }
 
   /// HL7's Property.isList: the base max, or the max when there is no base,
@@ -1050,41 +1111,37 @@ class _Walker {
       return;
     }
     if (_does(InstanceCheck.structure)) {
-      final primitive = _isPrimitive(type);
-      final valueShaped =
-          valueProperty == null ||
-          _checkShape(owner, valueProperty, element, definitions, primitive);
-      // HL7's parseChildPrimitiveInstance looks at the `_` partner of a
-      // single value only once the value is sound (`else if`).
-      final partnerShaped =
-          partner == null ||
-          !primitive ||
-          (!valueShaped && _isList(element) != true) ||
-          _checkShape(
-            owner,
-            partner,
-            element,
-            definitions,
-            false,
-            main: valueProperty,
-          );
       // HL7's JsonParser.parseChildPrimitive (and
       // parseChildPrimitiveInstance): a primitive whose value or `_`
       // partner has the wrong JSON shape is reported and not read at all.
-      if (primitive && !(valueShaped && partnerShaped)) return;
+      if (_isPrimitive(type)) {
+        if (!_primitiveShaped(
+          owner,
+          element,
+          definitions,
+          valueProperty,
+          partner,
+        )) {
+          return;
+        }
+      } else if (valueProperty != null) {
+        _checkShape(owner, valueProperty, element, definitions, false);
+      }
     }
+    // The positions of a primitive HL7's parser did not read: no element
+    // of the instance, so nothing is checked on them, their constraints
+    // included.
+    var unread = const <int>{};
     if (_isPrimitive(type)) {
-      // A value HL7's parser did not read is no element of the instance:
-      // nothing is checked on it, its constraints included.
-      if (!await _primitive(
+      final skipped = await _primitive(
         definitions,
         element,
         type,
         valueProperty,
         partner,
-      )) {
-        return;
-      }
+      );
+      if (skipped == null) return;
+      unread = skipped;
     } else {
       if (partner != null && _does(InstanceCheck.structure)) {
         _parseError(
@@ -1149,6 +1206,7 @@ class _Walker {
       element,
       valueProperty,
       _isPrimitive(type) ? partner : null,
+      skip: unread,
     );
   }
 
@@ -1161,8 +1219,9 @@ class _Walker {
     Definitions definitions,
     ElementNode element,
     PropertyNode? valueProperty,
-    PropertyNode? partner,
-  ) async {
+    PropertyNode? partner, {
+    Set<int> skip = const {},
+  }) async {
     final model = this.model;
     final node = valueProperty ?? partner;
     if (!_does(InstanceCheck.invariants) ||
@@ -1171,17 +1230,32 @@ class _Walker {
         element.constraints.isEmpty) {
       return;
     }
-    await validateInvariants(
+    Future<void> check(_Walker walker) => validateInvariants(
       model: model,
       url: definitions.url,
       node: node,
       element: element,
-      results: results,
+      results: walker.results,
       resourceCache: cache,
       engine: _engine,
       root: root,
       elements: definitions.elements,
       partner: partner,
+      skip: skip,
+    );
+    if (partner == null) {
+      await check(this);
+      return;
+    }
+    // A value given by its `_name` part alone is reported where the
+    // element is (HL7's joined element: `Patient.birthDate`, not
+    // `Patient._birthDate`).
+    final partnerPath = partner.path;
+    final name = partner.key!.value.substring(1);
+    await _asElement(
+      partnerPath,
+      '${partnerPath.substring(0, partnerPath.lastIndexOf('.') + 1)}$name',
+      check,
     );
   }
 
@@ -1197,9 +1271,9 @@ class _Walker {
   /// with the matching value in the first array"; "when one of the
   /// repeating elements has no value, it is represented in the first array
   /// using a null."
-  /// Whether any of the values was read (HL7's parser made an element of
-  /// it).
-  Future<bool> _primitive(
+  /// The positions not read (HL7's parser made no element of them), or
+  /// null when none was.
+  Future<Set<int>?> _primitive(
     Definitions definitions,
     ElementNode element,
     String type,
@@ -1209,30 +1283,12 @@ class _Walker {
     final structure = _does(InstanceCheck.structure);
     final value = valueProperty?.value;
     final partnerValue = partner?.value;
-    // HL7's JsonParser.parseChildPrimitiveInstance, for each value (one, or
-    // each position of the arrays): a value that is not a JSON boolean,
-    // number or string is reported (THIS_PROPERTY_MUST_BE_AN_SIMPLE_VALUE_
-    // NOT_), else a partner that is not an object
-    // (THIS_PROPERTY_MUST_BE_AN_OBJECT_NOT_); either way nothing of that
-    // position is read further. In an array a null only holds a place
-    // (arrI), for a partner's id or extensions.
-    final inArray = value is ArrayNode || partnerValue is ArrayNode;
-    Node? at(Node? n, int i) => switch (n) {
-      ArrayNode(:final children) =>
-        i < children.length &&
-                !(children[i] is LiteralNode &&
-                    (children[i] as LiteralNode).value == null)
-            ? children[i]
-            : null,
-      _ => i == 0 ? n : null,
-    };
-    final count = switch ((value, partnerValue)) {
-      (ArrayNode(:final children), ArrayNode(children: final other)) =>
-        children.length > other.length ? children.length : other.length,
-      (ArrayNode(:final children), _) => children.length,
-      (_, ArrayNode(:final children)) => children.length,
-      _ => 1,
-    };
+    final (:count, :inArray, :unread) = _positions(
+      _isList(element),
+      value,
+      partnerValue,
+    );
+    Node? at(Node? n, int i) => _at(n, i);
     // HL7 names the element and its path (npath), whichever part is
     // wrong, and reports where the value's property is.
     final anchor = (valueProperty ?? partner)!;
@@ -1244,51 +1300,47 @@ class _Walker {
     final npath =
         '${anchor.path.substring(0, anchor.path.lastIndexOf('.') + 1)}'
         '$jsonName';
-    final unread = <int>{};
-    for (var i = 0; i < count; i++) {
-      final m = inArray ? at(value, i) : value;
-      final f = inArray ? at(partnerValue, i) : partnerValue;
-      if (m != null && !(m is LiteralNode && m.value != null)) {
-        unread.add(i);
-        // An array where one value belongs was reported by _checkShape.
-        if (structure && !(m is ArrayNode && value is! ArrayNode)) {
-          _parseError(
-            anchor,
-            'This property must be a simple value, not ${_describe(m)} '
-            '($jsonName at $npath)',
-            definitions.url,
-          );
+    if (structure) {
+      for (final MapEntry(key: i, value: why) in unread.entries) {
+        switch (why) {
+          case (_Unread.notSimple, final Node m):
+            // An array where one value belongs was reported by
+            // _checkShape.
+            if (m is ArrayNode && value is! ArrayNode) continue;
+            _parseErrorAt(
+              anchor,
+              npath,
+              'This property must be a simple value, not ${_describe(m)} '
+              '($jsonName at $npath)',
+              definitions.url,
+            );
+          case (_Unread.partnerNotObject, final Node f):
+            _parseErrorAt(
+              anchor,
+              npath,
+              'This property must be an object, not ${_describe(f)} '
+              '($jsonName at $npath)',
+              definitions.url,
+            );
+          case (_Unread.empty, _):
+            // HL7's JSON_PROPERTY_INVALID_ARRAY ("The JSON array for
+            // ''{0}'' is invalid at index {1} - ...", Messages.properties),
+            // which parseChildPrimitive formats with the index alone: HL7
+            // prints the index as {0} and leaves {1} as written
+            // (fhir-test-cases patient-hs-1 expects exactly that).
+            _parseErrorAt(
+              anchor,
+              npath,
+              "The JSON array for '$i' is invalid at index {1} - must have "
+              'at least one valid value',
+              null,
+            );
         }
-      } else if (f != null && f is! ObjectNode) {
-        unread.add(i);
-        if (structure) {
-          _parseError(
-            anchor,
-            'This property must be an object, not ${_describe(f)} '
-            '($jsonName at $npath)',
-            definitions.url,
-          );
-        }
-      } else if (inArray && m == null && f == null) {
-        // HL7's JSON_PROPERTY_INVALID_ARRAY ("The JSON array for ''{0}'' is
-        // invalid at index {1} - ...", Messages.properties), which
-        // parseChildPrimitive formats with the index alone: HL7 prints
-        // the index as {0} and leaves {1} as written (fhir-test-cases
-        // patient-hs-1 expects exactly that).
-        if (structure) {
-          _parseError(
-            anchor,
-            "The JSON array for '$i' is invalid at index {1} - must have at "
-            'least one valid value',
-            null,
-          );
-        }
-        unread.add(i);
       }
     }
     final partners = <Node?>[
       for (var i = 0; i < count; i++)
-        if (unread.contains(i))
+        if (unread.containsKey(i))
           null
         else if (inArray)
           at(partnerValue, i)
@@ -1302,7 +1354,7 @@ class _Walker {
 
     final items = <(int, Node)>[
       for (var i = 0; i < count; i++)
-        if (!unread.contains(i) && (inArray ? at(value, i) : value) != null)
+        if (!unread.containsKey(i) && (inArray ? at(value, i) : value) != null)
           (i, (inArray ? at(value, i) : value)!),
     ];
     for (final (index, item) in items) {
@@ -1323,7 +1375,7 @@ class _Walker {
       final values =
           value is ArrayNode ? value.children : [if (value != null) value];
       for (var i = 0; i < count; i++) {
-        if (unread.contains(i)) continue;
+        if (unread.containsKey(i)) continue;
         final item = i < values.length ? values[i] : null;
         final partnerItem = hasPartner(i) ? partners[i] : null;
         final noValue =
@@ -1345,13 +1397,144 @@ class _Walker {
         partners.any((p) => p is ObjectNode)
             ? await definitionsOf(fhirType)
             : null;
+    final partnerPath =
+        '${anchor.path.substring(0, anchor.path.lastIndexOf('.') + 1)}'
+        '_$jsonName';
     for (final p in partners) {
       if (p is ObjectNode && typeDefinitions != null) {
-        await object(p, typeDefinitions, fhirType);
+        await _asElement(
+          partnerPath,
+          npath,
+          (walker) => walker.object(p, typeDefinitions, fhirType),
+        );
       }
     }
-    return unread.length < count;
+    return unread.length < count ? unread.keys.toSet() : null;
   }
+
+  /// Runs [walk] over a primitive's `_name` partner ([partnerPath]) and
+  /// reports what it finds at the element's own path ([npath]): HL7's
+  /// JsonParser joins `name` and `_name` into one element. Its parser
+  /// reports at npath with no index (parseChildPrimitiveInstance passes
+  /// npath to checkObject and parseChildren); its validator at the
+  /// element's path, which has one (`given[1]`).
+  Future<void> _asElement(
+    String partnerPath,
+    String npath,
+    Future<void> Function(_Walker walker) walk,
+  ) async {
+    final checked = ValidationResults();
+    final parsed = ValidationResults();
+    final walker =
+        _Walker(
+            model,
+            cache,
+            root,
+            checked,
+            checks,
+            allowExamples: allowExamples,
+            parsedTo: parsed,
+          )
+          .._types.addAll(_types)
+          .._extensionDefinitions.addAll(_extensionDefinitions)
+          .._valueSets.addAll(_valueSets)
+          .._sliceTests = _sliceTests
+          .._engines = _engines
+          .._extensionOf = _extensionOf
+          .._isExtension = _isExtension
+          .._logical = _logical
+          .._parentOf = _parentOf
+          .._elementOf = _elementOf
+          .._skip.addAll(_skip);
+    await walk(walker);
+    String moved(String path, {required bool index}) {
+      if (!path.startsWith(partnerPath)) return path;
+      var rest = path.substring(partnerPath.length);
+      if (rest.isNotEmpty && !rest.startsWith('.') && !rest.startsWith('[')) {
+        return path;
+      }
+      if (!index) rest = rest.replaceFirst(RegExp(r'^\[\d+\]'), '');
+      return '$npath$rest';
+    }
+
+    void add(ValidationResults to, ValidationResults from, bool index) {
+      for (final d in from.results) {
+        final path = moved(d.path, index: index);
+        if (!to.results.any(
+          (e) => e.path == path && e.diagnostics == d.diagnostics,
+        )) {
+          to.results.add(
+            ValidationDiagnostics(
+              path,
+              d.diagnostics,
+              d.severity,
+              line: d.line,
+              column: d.column,
+            ),
+          );
+        }
+      }
+      for (final d in from.missingResults) {
+        to.addMissingResult(
+          moved(d.path, index: index),
+          d.diagnostics,
+          d.severity,
+        );
+      }
+    }
+
+    add(_parsedTo ?? results, parsed, false);
+    add(results, checked, true);
+  }
+
+  /// HL7's JsonParser.parseChildPrimitiveInstance, for each value of a
+  /// primitive (one, or each position of the arrays): a value that is not
+  /// a JSON boolean, number or string is not read
+  /// (THIS_PROPERTY_MUST_BE_AN_SIMPLE_VALUE_NOT_), else a partner that is
+  /// not an object (THIS_PROPERTY_MUST_BE_AN_OBJECT_NOT_); in an array a
+  /// place with neither a value nor a partner is no value
+  /// (JSON_PROPERTY_INVALID_ARRAY). A null in an array only holds a place
+  /// (arrI), for a partner's id or extensions.
+  static ({int count, bool inArray, Map<int, (_Unread, Node?)> unread})
+  _positions(bool? list, Node? value, Node? partnerValue) {
+    // A repeating element's are its arrays' positions (parseChildPrimitive's
+    // isJsonList branch); a single value is one, whatever its JSON. A
+    // definition that does not say goes by the JSON.
+    final inArray = list ?? (value is ArrayNode || partnerValue is ArrayNode);
+    final count = switch ((value, partnerValue)) {
+      _ when !inArray => 1,
+      (ArrayNode(:final children), ArrayNode(children: final other)) =>
+        children.length > other.length ? children.length : other.length,
+      (ArrayNode(:final children), _) => children.length,
+      (_, ArrayNode(:final children)) => children.length,
+      _ => 1,
+    };
+    final unread = <int, (_Unread, Node?)>{};
+    for (var i = 0; i < count; i++) {
+      final m = inArray ? _at(value, i) : value;
+      final f = inArray ? _at(partnerValue, i) : partnerValue;
+      if (m != null && !(m is LiteralNode && m.value != null)) {
+        unread[i] = (_Unread.notSimple, m);
+      } else if (f != null && f is! ObjectNode) {
+        unread[i] = (_Unread.partnerNotObject, f);
+      } else if (inArray && m == null && f == null) {
+        unread[i] = (_Unread.empty, null);
+      }
+    }
+    return (count: count, inArray: inArray, unread: unread);
+  }
+
+  /// Position [i] of an array (a JSON null holds a place and is no value),
+  /// or a single value at position 0.
+  static Node? _at(Node? n, int i) => switch (n) {
+    ArrayNode(:final children) =>
+      i < children.length &&
+              !(children[i] is LiteralNode &&
+                  (children[i] as LiteralNode).value == null)
+          ? children[i]
+          : null,
+    _ => i == 0 ? n : null,
+  };
 
   /// [node]'s value, after checking its JSON type against the primitive's
   /// as HL7's JsonParser does under policy EVERYTHING (org.hl7.fhir.r5
@@ -2149,8 +2332,9 @@ class _Walker {
             ?.getChildByName('path')
             ?.primitiveValue;
     if (basePath == 'Resource.id' || element?.path == 'Resource.id') {
+      // Reported where the id is: HL7 passes the container's NodeStack.
       _error(
-        extension,
+        container,
         "Extensions are not allowed on Resource.id ('$url')",
         null,
       );
@@ -3038,16 +3222,29 @@ class _Walker {
       var populated = false;
       for (final p in values) {
         final value = p.value;
-        count += value is ArrayNode ? value.children.length : 1;
+        final type = _typeOf(element, p.key!.value, definitions);
+        if (type != null && _isPrimitive(type)) {
+          final partner =
+              partners
+                  .where((q) => q.key!.value == '_${p.key!.value}')
+                  .firstOrNull;
+          count += _readCount(node, definitions, element, p, partner);
+        } else {
+          count += value is ArrayNode ? value.children.length : 1;
+        }
         if (_isPopulated(p)) populated = true;
       }
       for (final p in partners) {
         final partnerValue = p.value;
-        final partnerCount =
-            partnerValue is ArrayNode ? partnerValue.children.length : 1;
         // A value with only its id or extensions still counts.
         if (!values.any((v) => '_${v.key!.value}' == p.key!.value)) {
-          count += partnerCount;
+          final type = _typeOf(element, p.key!.value.substring(1), definitions);
+          count +=
+              type != null && _isPrimitive(type)
+                  ? _readCount(node, definitions, element, null, p)
+                  : partnerValue is ArrayNode
+                  ? partnerValue.children.length
+                  : 1;
         }
         if (_isPopulated(p)) populated = true;
       }
@@ -3090,6 +3287,34 @@ class _Walker {
         );
       }
     }
+  }
+
+  /// How many values of a primitive HL7's JsonParser reads, which are the
+  /// elements its checkCardinalities counts: none when the JSON shape is
+  /// wrong, else every position [_positions] does not rule out.
+  int _readCount(
+    ObjectNode owner,
+    Definitions definitions,
+    ElementNode element,
+    PropertyNode? valueProperty,
+    PropertyNode? partner,
+  ) {
+    if (!_primitiveShaped(
+      owner,
+      element,
+      definitions,
+      valueProperty,
+      partner,
+      report: false,
+    )) {
+      return 0;
+    }
+    final (:count, inArray: _, :unread) = _positions(
+      _isList(element),
+      valueProperty?.value,
+      partner?.value,
+    );
+    return count - unread.length;
   }
 
   // ---------------------------------------------------------------------
@@ -3640,3 +3865,15 @@ const int _listedPaths = 100000;
 /// HL7's ExtensionDefinitions.EXT_ADDITIONAL_RESOURCE.
 const _additionalResource =
     'http://hl7.org/fhir/tools/StructureDefinition/additional-resource';
+
+/// Why HL7's parser does not read a position of a primitive.
+enum _Unread {
+  /// The value is not a JSON boolean, number or string.
+  notSimple,
+
+  /// The `_` partner is not a JSON object.
+  partnerNotObject,
+
+  /// Neither the value nor the partner is there.
+  empty,
+}
