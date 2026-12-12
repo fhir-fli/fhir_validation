@@ -110,8 +110,10 @@ void main() {
       // included, whether or not anything matched it: no category at all
       // is both Observation.category's minimum and VSCat's.
       final r = await validate(claiming([vitalsigns])..remove('category'));
+      // Both at the parent: HL7's checkCardinalities reports each at
+      // stack.getLiteralPath(), the element's id in the text.
       const element =
-          'Observation.category: Observation.category: minimum required = '
+          'Observation: Observation.category: minimum required = '
           '1, but only found 0 (from $vitalsigns|4.3.0)';
       const slice =
           "Observation: Slice 'Observation.category:VSCat': a matching "

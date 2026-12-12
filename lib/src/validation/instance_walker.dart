@@ -786,6 +786,38 @@ class _Walker {
         );
       }
     }
+    // HL7's JsonParser.parseChildItem reads a choice by the first of the
+    // definition's types that has a key (`break`): any other type's key is
+    // left unread, an unknown property (checkNotProcessed).
+    if (_does(InstanceCheck.structure)) {
+      for (final m in matched) {
+        for (final MapEntry(key: element, value: properties) in m.entries) {
+          final tail = _tail(element.path);
+          if (!tail.endsWith('[x]')) continue;
+          final base = tail.substring(0, tail.length - 3);
+          int rank(PropertyNode p) {
+            final key = p.key!.value.replaceFirst(RegExp('^_'), '');
+            final code = _choiceType(element, key.substring(base.length));
+            final i = element.types.indexWhere((t) => t.code == code);
+            return i < 0 ? element.types.length : i;
+          }
+
+          final first = properties.map(rank).reduce((a, b) => a < b ? a : b);
+          final unread = [
+            for (final p in properties)
+              if (rank(p) != first) p,
+          ];
+          for (final p in unread) {
+            properties.remove(p);
+            _parseError(
+              p,
+              'Element not found in StructureDefinition',
+              definitions.url,
+            );
+          }
+        }
+      }
+    }
     for (var g = 0; g < groups.length; g++) {
       await _children(node, groups[g].$1, groups[g].$2, matched[g]);
     }
@@ -980,8 +1012,13 @@ class _Walker {
     PropertyNode? main,
     bool report = true,
   }) {
-    void problem(Node at, String message) {
-      if (report) _parseError(at, message, definitions.url);
+    void problem(Node at, String message, {String? path}) {
+      if (!report) return;
+      if (path == null) {
+        _parseError(at, message, definitions.url);
+      } else {
+        _parseErrorAt(at, path, message, definitions.url);
+      }
     }
 
     final value = property.value;
@@ -1016,13 +1053,17 @@ class _Walker {
         );
       }
     } else if (value is ArrayNode) {
+      // A primitive's is parseChildPrimitiveInstance's, at npath (the
+      // definition's name: `value[x]` for a choice).
+      final npath = '${owner.path}.${_tail(element.path)}';
       problem(
         property,
         primitive
             ? 'This property must be a simple value, not an Array '
-                '($name at ${property.path})'
+                '($name at $npath)'
             : 'This property must be an object, not an Array '
                 '($name at ${owner.path})',
+        path: primitive ? npath : null,
       );
       return false;
     }
@@ -1252,9 +1293,11 @@ class _Walker {
     // `Patient._birthDate`).
     final partnerPath = partner.path;
     final name = partner.key!.value.substring(1);
+    final prefix = partnerPath.substring(0, partnerPath.lastIndexOf('.') + 1);
     await _asElement(
       partnerPath,
-      '${partnerPath.substring(0, partnerPath.lastIndexOf('.') + 1)}$name',
+      '$prefix${_tail(element.path)}',
+      '$prefix$name',
       check,
     );
   }
@@ -1297,9 +1340,11 @@ class _Walker {
       final String k => k,
       _ => '',
     };
-    final npath =
-        '${anchor.path.substring(0, anchor.path.lastIndexOf('.') + 1)}'
-        '$jsonName';
+    // HL7's npath is path + "." + property.getName(): the definition's
+    // name, `value[x]` for a choice (JsonParser.parseChildPrimitive). The
+    // validator's paths keep the JSON name.
+    final prefix = anchor.path.substring(0, anchor.path.lastIndexOf('.') + 1);
+    final npath = '$prefix${_tail(element.path)}';
     if (structure) {
       for (final MapEntry(key: i, value: why) in unread.entries) {
         switch (why) {
@@ -1405,6 +1450,7 @@ class _Walker {
         await _asElement(
           partnerPath,
           npath,
+          '$prefix$jsonName',
           (walker) => walker.object(p, typeDefinitions, fhirType),
         );
       }
@@ -1413,14 +1459,17 @@ class _Walker {
   }
 
   /// Runs [walk] over a primitive's `_name` partner ([partnerPath]) and
-  /// reports what it finds at the element's own path ([npath]): HL7's
-  /// JsonParser joins `name` and `_name` into one element. Its parser
-  /// reports at npath with no index (parseChildPrimitiveInstance passes
-  /// npath to checkObject and parseChildren); its validator at the
-  /// element's path, which has one (`given[1]`).
+  /// reports what it finds where the element is: HL7's JsonParser joins
+  /// `name` and `_name` into one element. Its parser reports at [npath]
+  /// (the definition's name, `value[x]` for a choice) with no index
+  /// (parseChildPrimitiveInstance passes npath to checkObject and
+  /// parseChildren); its validator at the element's path by its JSON name
+  /// ([elementPath]), with the index (`given[1]`). Paths written in the
+  /// messages move the same way.
   Future<void> _asElement(
     String partnerPath,
     String npath,
+    String elementPath,
     Future<void> Function(_Walker walker) walk,
   ) async {
     final checked = ValidationResults();
@@ -1447,26 +1496,21 @@ class _Walker {
           .._elementOf = _elementOf
           .._skip.addAll(_skip);
     await walk(walker);
-    String moved(String path, {required bool index}) {
-      if (!path.startsWith(partnerPath)) return path;
-      var rest = path.substring(partnerPath.length);
-      if (rest.isNotEmpty && !rest.startsWith('.') && !rest.startsWith('[')) {
-        return path;
-      }
-      if (!index) rest = rest.replaceFirst(RegExp(r'^\[\d+\]'), '');
-      return '$npath$rest';
-    }
+    final at = RegExp('${RegExp.escape(partnerPath)}(\\[\\d+\\])?(?![\\w\\[])');
+    String moved(String text, {required bool index}) => text.replaceAllMapped(
+      at,
+      (m) => index ? '$elementPath${m[1] ?? ''}' : npath,
+    );
 
     void add(ValidationResults to, ValidationResults from, bool index) {
       for (final d in from.results) {
         final path = moved(d.path, index: index);
-        if (!to.results.any(
-          (e) => e.path == path && e.diagnostics == d.diagnostics,
-        )) {
+        final text = moved(d.diagnostics, index: index);
+        if (!to.results.any((e) => e.path == path && e.diagnostics == text)) {
           to.results.add(
             ValidationDiagnostics(
               path,
-              d.diagnostics,
+              text,
               d.severity,
               line: d.line,
               column: d.column,
@@ -1477,7 +1521,7 @@ class _Walker {
       for (final d in from.missingResults) {
         to.addMissingResult(
           moved(d.path, index: index),
-          d.diagnostics,
+          moved(d.diagnostics, index: index),
           d.severity,
         );
       }
@@ -3251,13 +3295,20 @@ class _Walker {
       final min = element.min ?? 0;
       if (count == 0) {
         if (min > 0) {
+          // HL7's Validation_VAL_Profile_Minimum, "{3}: minimum required =
+          // {7}, but only found {0}", {3} the element's id, reported where
+          // the parent is (InstanceValidator.checkCardinalities passes
+          // stack.getLiteralPath(), the parent's).
+          final id =
+              element.node.getChildByName('id')?.primitiveValue ?? element.path;
           results.addMissingResult(
-            instancePath,
+            node.path,
             withUrlIfExists(
-              '$instancePath: minimum required = $min, but only found 0',
+              '$id: minimum required = $min, but only found 0',
               definitions.url,
             ),
             Severity.error,
+            node: node,
           );
         }
         continue;
@@ -3865,6 +3916,9 @@ const int _listedPaths = 100000;
 /// HL7's ExtensionDefinitions.EXT_ADDITIONAL_RESOURCE.
 const _additionalResource =
     'http://hl7.org/fhir/tools/StructureDefinition/additional-resource';
+
+/// The last step of an element path (`value[x]` of `Observation.value[x]`).
+String _tail(String path) => path.substring(path.lastIndexOf('.') + 1);
 
 /// Why HL7's parser does not read a position of a primitive.
 enum _Unread {

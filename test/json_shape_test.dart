@@ -160,7 +160,7 @@ void main() {
                 'Observation.status)',
           ),
           (
-            'Observation.status',
+            'Observation',
             'Observation.status: minimum required = 1, but only found 0',
           ),
         ],
@@ -222,5 +222,63 @@ void main() {
         ],
       );
     });
+  });
+
+  // validator_cli 7.0.10 (-version 4.3.0), errors only; the unknown
+  // extension's own error left out where the test is about the JSON.
+  group('a choice', () {
+    test('is named by its definition, value[x], where HL7 parses it', () async {
+      final found = await errors(
+        '{"resourceType":"Patient","extension":[{"url":'
+        '"http://hl7.org/fhir/StructureDefinition/patient-mothersMaidenName",'
+        '"valueString":["a"]}]}',
+      );
+      expect(
+        found,
+        contains((
+          'Patient.extension[0].value[x]',
+          'This property must be a simple value, not an Array (valueString '
+              'at Patient.extension[0].value[x])',
+        )),
+      );
+      // Inside a partner, in the path and in the text.
+      final nested = await errors(
+        '{"resourceType":"Patient","name":[{"family":"A","given":["a"],'
+        '"_given":[{"extension":[{"url":"http://a.org/y",'
+        '"valueString":{"x":1}}]}]}]}',
+      );
+      expect(
+        nested,
+        contains((
+          'Patient.name[0].given.extension[0].value[x]',
+          'This property must be a simple value, not an Object (valueString '
+              'at Patient.name[0].given.extension[0].value[x])',
+        )),
+      );
+    });
+    test(
+      "is read by its definition's first type; the rest are unknown",
+      () async {
+        // HL7's parseChildItem breaks at the first type with a key, so
+        // valueBoolean is "Unrecognized property" (here: Element not found).
+        expect(
+          await errors(
+            '{"resourceType":"Observation","status":"final",'
+            '"code":{"text":"a"},"valueString":{"x":1},"valueBoolean":true}',
+          ),
+          unorderedEquals([
+            (
+              'Observation.valueBoolean',
+              'Element not found in StructureDefinition',
+            ),
+            (
+              'Observation.value[x]',
+              'This property must be a simple value, not an Object '
+                  '(valueString at Observation.value[x])',
+            ),
+          ]),
+        );
+      },
+    );
   });
 }

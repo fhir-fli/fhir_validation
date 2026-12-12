@@ -30,16 +30,31 @@ class ValidationResults {
     }
   }
 
-  /// Add a missing result to the list of missing results
-  void addMissingResult(String path, String newItem, Severity severity) {
-    final index = missingResults.indexWhere(
-      (element) => path.startsWith(element.path),
-    );
-    if (index == -1) {
-      missingResults.add(
-        ValidationDiagnostics(path, newItem, severity, line: 1, column: 1),
-      );
+  /// Add a missing result to the list of missing results: a required
+  /// element that is not there, reported at [path], its parent's (where
+  /// [node], when given, is). Each (path, text) once.
+  void addMissingResult(
+    String path,
+    String newItem,
+    Severity severity, {
+    Node? node,
+  }) {
+    if (missingResults.any(
+      (e) => e.path == path && e.diagnostics == newItem,
+    )) {
+      return;
     }
+    final at =
+        node == null ? null : ValidationDiagnostics.create(node, '', severity);
+    missingResults.add(
+      ValidationDiagnostics(
+        path,
+        newItem,
+        severity,
+        line: at?.line ?? 1,
+        column: at?.column ?? 1,
+      ),
+    );
   }
 
   /// Combine the results of two ValidationResults objects
@@ -101,16 +116,17 @@ class ValidationResults {
     return toJson().toString();
   }
 
+  /// The missing results in path order, each (path, text) once. They are
+  /// reported at the parent, so one under another is its own finding.
   List<ValidationDiagnostics> _cleanMissingResults() {
     missingResults.sort(
       (a, b) => a.path.length.compareTo(b.path.length),
     );
     final cleanedResults = <ValidationDiagnostics>[];
     for (final result in missingResults) {
-      final index = cleanedResults.indexWhere(
-        (element) => result.path.startsWith(element.path),
-      );
-      if (index == -1) {
+      if (!cleanedResults.any(
+        (e) => e.path == result.path && e.diagnostics == result.diagnostics,
+      )) {
         cleanedResults.add(result);
       }
     }
