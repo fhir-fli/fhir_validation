@@ -514,7 +514,7 @@ class _Walker {
     final type = _property(node, 'resourceType');
     if (type is! String) {
       if (_does(InstanceCheck.structure)) {
-        final present = node.getPropertyNode('resourceType');
+        final present = _propertyNode(node, 'resourceType');
         _parseError(
           node,
           present == null
@@ -674,7 +674,7 @@ class _Walker {
   /// its text: a number, boolean or null as written, as HL7's
   /// JsonObject.asString gives it, and none for an object or array.
   Future<(FhirNode?, String?)> _resourceDefinition(ObjectNode node) async {
-    final value = node.getPropertyNode('resourceDefinition');
+    final value = _propertyNode(node, 'resourceDefinition');
     if (value == null) return (null, null);
     if (value case LiteralNode(value: final String url)) {
       final found = await cache.getStructureDefinition(url);
@@ -3708,8 +3708,20 @@ class _Walker {
 
   /// The JSON value of property [name] of [node], when it is a literal.
   Object? _property(ObjectNode node, String name) {
-    final value = node.getPropertyNode(name);
+    final value = _propertyNode(node, name);
     return value is LiteralNode ? value.value as Object? : null;
+  }
+
+  /// The value of property [name] of [node]: the first of that name, as
+  /// HL7's JsonParser reads an element (getJsonPropertyByName), but the
+  /// last for `resourceType` and `resourceDefinition`, which it reads with
+  /// JsonObject.get ("last duplicate wins", JsonObject.addForParser;
+  /// JsonParser.parse and parseResource).
+  static Node? _propertyNode(ObjectNode node, String name) {
+    if (name != 'resourceType' && name != 'resourceDefinition') {
+      return node.getPropertyNode(name);
+    }
+    return node.children.lastWhereOrNull((p) => p.key?.value == name)?.value;
   }
 }
 

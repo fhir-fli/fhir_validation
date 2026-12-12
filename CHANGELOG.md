@@ -30,7 +30,8 @@ validator_cli 7.0.10 (-version 4.3.0):
   reported, "The JSON property 'X' is a duplicate and will be ignored"
   (JsonParser.getJsonPropertyByName, DUPLICATE_JSON_PROPERTY_KEY), where the
   last used to be read and counted ("Too many elements"). Constraints see
-  the first too.
+  the first too. `resourceType` and `resourceDefinition` are the exception:
+  HL7 reads the last of those (JsonObject.get).
 - `getNodePath` no longer stops short at an object's first property (its
   parent link was not set).
 

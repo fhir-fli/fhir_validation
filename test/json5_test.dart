@@ -529,6 +529,97 @@ void main() {
     });
   });
 
+  // Constraints see the first copy: two `contained` arrays, the second
+  // ignored, so #p1 resolves and #p2 does not (ref-1, dom-3).
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const containedTwiceP1 = '''{
+  "resourceType": "Patient",
+  "contained": [{"resourceType": "Practitioner", "id": "p1"}],
+  "contained": [{"resourceType": "Practitioner", "id": "p2"}],
+  "generalPractitioner": [{"reference": "#p1"}]
+}''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const containedTwiceP2 = '''{
+  "resourceType": "Patient",
+  "contained": [{"resourceType": "Practitioner", "id": "p1"}],
+  "contained": [{"resourceType": "Practitioner", "id": "p2"}],
+  "generalPractitioner": [{"reference": "#p2"}]
+}''';
+
+  Future<List<(String, String)>> allErrors(String json) async {
+    final r = await const FhirValidationEngine(
+      r4Validation,
+    ).validateFhirString(structureToValidate: json, resourceCache: cache);
+    return [
+      for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+        (d.path, d.diagnostics),
+    ];
+  }
+
+  test('constraints see the first of a repeated name', () async {
+    final p1 = await allErrors(containedTwiceP1);
+    expect(p1, [('Patient', dup('contained'))]);
+    final p2 = await allErrors(containedTwiceP2);
+    expect(p2, contains(('Patient', dup('contained'))));
+    expect(
+      p2.map((e) => e.$2),
+      containsAll([contains('ref-1'), contains('dom-3')]),
+    );
+  });
+
+  // A repeat of a choice's name left unread (deceasedBoolean is read,
+  // being first in Patient's types) is as unknown as the first: no
+  // duplicate.
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const choiceUnreadTwice = '''{
+  "resourceType": "Patient",
+  "deceasedDateTime": "2000-01-01",
+  "deceasedBoolean": true,
+  "deceasedDateTime": "2001-01-01"
+}''';
+
+  test(
+    'a repeat of an unread choice name is unknown, not a duplicate',
+    () async {
+      expect(await allErrors(choiceUnreadTwice), [
+        (
+          'Patient.deceasedDateTime',
+          'Element not found in StructureDefinition',
+        ),
+      ]);
+    },
+  );
+
+  // HL7 reads resourceType with JsonObject.get: the last one.
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const typeTwice = '''{
+  "resourceType": "Observation",
+  "resourceType": "Patient",
+  "gender": "male"
+}''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const containedTypeTwice = '''{
+  "resourceType": "Patient",
+  "id": "a",
+  "contained": [{
+    "resourceType": "Observation",
+    "resourceType": "Practitioner",
+    "id": "p1",
+    "gender": "male"
+  }],
+  "generalPractitioner": [{"reference": "#p1"}]
+}''';
+
+  test('the last resourceType is the one read', () async {
+    expect(await allErrors(typeTwice), isEmpty);
+    expect(await allErrors(containedTypeTwice), isEmpty);
+  });
+
   // A resource inside another with no or an unknown resourceType: its own
   // comments and extra comma are reported (checkObject, parseResource),
   // nothing inside it.
