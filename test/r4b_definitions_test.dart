@@ -198,7 +198,17 @@ void main() {
       final outer = (q['item'] as List).first as Map<String, dynamic>;
       ((outer['item'] as List).first as Map<String, dynamic>).remove('type');
       final r = await validate(q);
-      expect(errors(r), contains(contains('item[0].item[0].type')));
+      // validator_cli 7.0.10 (-version 4.3.0): at the nested item, by the
+      // element's id (Validation_VAL_Profile_Minimum).
+      expect(
+        errors(r),
+        contains(
+          startsWith(
+            'Questionnaire.item[0].item[0]: Questionnaire.item.type: '
+            'minimum required = 1',
+          ),
+        ),
+      );
     });
 
     test('a linkId used twice, once nested, fails que-2', () async {
@@ -283,7 +293,17 @@ void main() {
         'who': {'reference': 'Device/d1'},
       });
       final r = await validate(event);
-      expect(errors(r), contains(contains('AuditEvent.agent[1].requestor')));
+      // Reported at the agent that lacks it, by the element's id, as HL7's
+      // Validation_VAL_Profile_Minimum is.
+      expect(
+        errors(r),
+        contains(
+          startsWith(
+            'AuditEvent.agent[1]: AuditEvent.agent.requestor: minimum '
+            'required = 1',
+          ),
+        ),
+      );
       expect(
         errors(r),
         isNot(contains(contains('AuditEvent.agent[0].requestor'))),

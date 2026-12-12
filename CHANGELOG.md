@@ -1,5 +1,39 @@
 # fhir_validation
 
+## [0.13.20]
+
+The JSON is read as HL7's elementmodel JsonParser reads it (hapifhir/
+org.hl7.fhir.core), each change checked against validator_cli 7.0.10
+(-version 4.3.0):
+
+- Where a profile for another type stops the walk (or the Bundle
+  first-entry case), the parser's problems are still reported: unknown
+  properties, wrong JSON types and shapes everywhere else.
+- A primitive is read per position (parseChildPrimitiveInstance): a value
+  that is no JSON boolean, number or string, or a `_` partner that is no
+  object, is reported by the element's name and path and not read; such a
+  position is not counted toward the minimum and has no constraints
+  checked. A partner that is no array beside an array value gets
+  THIS_BASE_PROPERTY_MUST_BE_AN_ARRAY_NOT_; a null with nothing beside it
+  JSON_PROPERTY_INVALID_ARRAY.
+- A `_name` partner's findings are reported where the element is
+  (`Patient.birthDate`, not `Patient._birthDate`; Resource.id extensions at
+  `Patient.id`), the parser's at the definition's name (`value[x]`) with no
+  index.
+- A choice with keys of several types is read by the base definition's
+  first type with a key (parseChildItem); the others are unknown.
+- Validation_VAL_Profile_Minimum names the element's id and is reported at
+  the parent with its line; a minimum partly met (2 required, 1 found) is
+  reported; a complex element counts only the objects HL7 reads.
+- Extension_EXT_Url_NotFound for an extension whose url is missing, empty,
+  null, an object or an array.
+- "Type conversion failed ... Null check" is no longer added beside a
+  required part already reported missing.
+- Needs fhir_node ^0.6.3 (choice elements from the published definitions).
+- HL7 validator suite (fhir-test-cases 876e36e): verdicts unchanged (4.0
+  506/173/17, 4.3 6/3/0, 5.0 230/80/2); messages and lines now match HL7's
+  in more rows (tool/hl7_test_cases/run-876e36e-0.13.20.tsv).
+
 ## [0.13.19]
 
 - Additional resources (resources FHIR does not define, such as
