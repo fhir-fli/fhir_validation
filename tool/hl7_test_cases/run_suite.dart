@@ -557,11 +557,13 @@ Future<void> main(List<String> argv) async {
             '$version $name: set up ${clock.elapsedMilliseconds} ms',
           );
           clock.reset();
-          // HL7's runner allows examples unless the test says not
-          // (ValidationTests.java: setAllowExamples).
+          // HL7's runner allows examples unless the test says not, and
+          // comments when the test says so (ValidationTests.java:
+          // setAllowExamples, setAllowComments).
           final engine = FhirValidationEngine(
             _models[version]!,
             allowExamples: test['examples'] as bool? ?? true,
+            allowComments: test['allow-comments'] as bool? ?? false,
           );
           final release = _releaseOf[version]!;
 

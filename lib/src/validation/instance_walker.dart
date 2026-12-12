@@ -151,8 +151,16 @@ Future<void> walkInstance({
   required ValidationResults results,
   required Set<InstanceCheck> checks,
   bool isResource = false,
+  bool allowComments = false,
 }) async {
-  final walker = _Walker(model, resourceCache, root, results, checks);
+  final walker = _Walker(
+    model,
+    resourceCache,
+    root,
+    results,
+    checks,
+    allowComments: allowComments,
+  );
   await walker.object(
     node,
     definitions,
@@ -174,6 +182,7 @@ Future<void> walkResource({
   required Set<InstanceCheck> checks,
   FhirNode? structureDefinition,
   bool allowExamples = false,
+  bool allowComments = false,
 }) => _Walker(
   model,
   resourceCache,
@@ -181,6 +190,7 @@ Future<void> walkResource({
   results,
   checks,
   allowExamples: allowExamples,
+  allowComments: allowComments,
 ).resource(node, structureDefinition: structureDefinition, root: true);
 
 class _Walker {
@@ -191,6 +201,7 @@ class _Walker {
     this.results,
     this.checks, {
     this.allowExamples = false,
+    this.allowComments = false,
     ValidationResults? parsedTo,
   }) : _parsedTo = parsedTo;
 
@@ -204,6 +215,15 @@ class _Walker {
 
   /// HL7's allowExamples setting (FhirValidationEngine.allowExamples).
   final bool allowExamples;
+
+  /// HL7's allowComments setting (FhirValidationEngine.allowComments).
+  final bool allowComments;
+
+  /// Whether this walk reports how the JSON is written (comments, commas,
+  /// quotes: [_writtenObject]). HL7's parser reports that once, as it
+  /// reads the resource; a walk that only asks whether a value conforms
+  /// (a slice's, a profile's) does not.
+  bool _reportsWriting = true;
 
   final Map<String, Future<Definitions?>> _types = {};
   final Map<String, Future<FhirNode?>> _extensionDefinitions = {};
@@ -256,6 +276,7 @@ class _Walker {
             ValidationResults(),
             const {InstanceCheck.structure},
             allowExamples: allowExamples,
+            allowComments: allowComments,
             parsedTo: results,
           )
           .._types.addAll(_types)
@@ -295,10 +316,157 @@ class _Walker {
     );
   }
 
+  /// A problem in how the JSON is written, which HL7's JsonParser reports
+  /// as it reads the resource (org.hl7.fhir.r5 elementmodel.JsonParser,
+  /// 89a4df6d; the texts are JSON_COMMENTS_NOT_ALLOWED, JSON_COMMA_MISSING,
+  /// JSON_COMMA_EXTRA, JSON_PROPERTY_NO_QUOTES and
+  /// JSON_PROPERTY_VALUE_NO_QUOTES in Messages.properties): at [path], with
+  /// no profile's url, located at [node] or [at]. Each path and text once,
+  /// as HL7's output gives them (two comments on one element, measured
+  /// with validator_cli 7.0.10: one message, at the first).
+  void _writing(String path, String message, {Node? node, Loc? at}) {
+    if (!_reportsWriting) return;
+    final to = _parsedTo ?? results;
+    if (to.results.any((e) => e.path == path && e.diagnostics == message)) {
+      return;
+    }
+    final where =
+        node == null
+            ? null
+            : ValidationDiagnostics.create(node, message, Severity.error);
+    to.results.add(
+      ValidationDiagnostics(
+        path,
+        message,
+        Severity.error,
+        line: at?.line ?? where?.line,
+        column: at?.column ?? where?.column,
+      ),
+    );
+  }
+
+  /// The comments given to [value] (json_to_ast.dart, JsonComment), at
+  /// [path], unless comments are allowed: HL7's JsonParser.checkComments.
+  void _comments(Node value, String path) {
+    if (allowComments) return;
+    for (final c in value.comments) {
+      _writing(
+        path,
+        'Comments are not allowed in JSON',
+        at: Loc(line: c.line, column: c.column),
+      );
+    }
+  }
+
+  /// What HL7's JsonParser reports of how object [node] is written, at
+  /// [path]: its comments (checkObject), each property whose name has no
+  /// quotes or that no comma comes before, at its value
+  /// (processChildren), and a comma after its last property
+  /// (parseChildren).
+  void _writtenObject(ObjectNode node, String path) {
+    _comments(node, path);
+    for (final p in node.children) {
+      final at = p.value ?? p;
+      if (p.unquotedName) {
+        _writing(
+          path,
+          "The JSON property '${p.key?.value}' has no quotes around the "
+          'name of the property',
+          node: at,
+        );
+      }
+      if (p.noComma) {
+        _writing(path, 'A Comma is missing in the JSON', node: at);
+      }
+    }
+    if (node.extraComma case final Loc at) {
+      _writing(
+        path,
+        'There is an extra comma at the end of the Object in the JSON',
+        at: at,
+      );
+    }
+  }
+
+  /// [node]'s path as HL7's JsonParser names it: each choice by its
+  /// definition's name (`Observation.value[x]`, npath = path + "." +
+  /// property.getName()), not its JSON name.
+  String _parserPath(Node node) {
+    final parent = _parentOf[node];
+    final element = _elementOf[node];
+    if (parent == null ||
+        element == null ||
+        !node.path.startsWith(parent.path)) {
+      return node.path;
+    }
+    final tail = _tail(element.path);
+    var step = node.path.substring(parent.path.length);
+    if (tail.endsWith('[x]')) {
+      step = '.$tail';
+    } else if (step.startsWith('._')) {
+      // A primitive's `_name` partner is the element itself, with no
+      // index (parseChildPrimitiveInstance's npath).
+      step = '.${step.substring(2).replaceFirst(RegExp(r'\[\d+\]$'), '')}';
+    }
+    return '${_parserPath(parent)}$step';
+  }
+
+  /// Whether [node] is, or is inside, the value of a property that repeats
+  /// an earlier name in its object: HL7's JsonParser reads only the first
+  /// (getJsonPropertyByName) and nothing of the others' values.
+  bool _underDuplicate(Node? node) {
+    for (var n = node; n != null; n = n.parent) {
+      if (n is! PropertyNode) continue;
+      final owner = n.parent;
+      if (owner is! ObjectNode) continue;
+      final key = n.key?.value;
+      final first = owner.children.firstWhere((c) => c.key?.value == key);
+      if (!identical(first, n)) return true;
+    }
+    return false;
+  }
+
+  /// What HL7 reports of how a resource it does not read inside another
+  /// is written (no or an unknown resourceType): its comments
+  /// (checkObject, before parseResource) and an extra comma after its last
+  /// property (parseResource); not its children.
+  void _writtenUnreadResource(ObjectNode node) {
+    if (_underDuplicate(node)) return;
+    final path = _parserPath(node);
+    _comments(node, path);
+    if (node.extraComma case final Loc at) {
+      _writing(
+        path,
+        'There is an extra comma at the end of the Object in the JSON',
+        at: at,
+      );
+    }
+  }
+
+  /// A comma after the last item of [value], when it is an array, at
+  /// [path] (JsonParser.parseChildComplex and parseChildPrimitive).
+  void _extraArrayComma(Node? value, String path) {
+    if (value is ArrayNode && value.extraComma != null) {
+      _writing(
+        path,
+        'There is an extra comma at the end of the Array in the JSON',
+        at: value.extraComma,
+      );
+    }
+  }
+
   /// A walker over the same run making [other] checks, sharing what this
   /// one has looked up.
   _Walker _withChecks(Set<InstanceCheck> other) =>
-      _Walker(model, cache, root, results, other)
+      _Walker(
+          model,
+          cache,
+          root,
+          results,
+          other,
+          allowComments: allowComments,
+        )
+        .._reportsWriting = _reportsWriting
         .._types.addAll(_types)
         .._extensionDefinitions.addAll(_extensionDefinitions)
         .._valueSets.addAll(_valueSets)
@@ -375,6 +543,7 @@ class _Walker {
               }),
           null,
         );
+        if (!root) _writtenUnreadResource(node);
       }
       return;
     }
@@ -399,6 +568,7 @@ class _Walker {
           'No StructureDefinition found for resourceType: $type',
           null,
         );
+        if (!root) _writtenUnreadResource(node);
       }
       return;
     }
@@ -725,6 +895,9 @@ class _Walker {
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
       _parseError(node, 'Object must have some content', definitions.url);
     }
+    if (_does(InstanceCheck.structure) && !_underDuplicate(node)) {
+      _writtenObject(node, _parserPath(node));
+    }
     if (isResource) {
       // The type the resource is read as: its resourceType's or, for the
       // resource validated, that of the definition its resourceDefinition
@@ -841,6 +1014,33 @@ class _Walker {
           }
         }
         m.removeWhere((_, properties) => properties.isEmpty);
+      }
+    }
+    // HL7's JsonParser.parseChildren reads the children in the order of
+    // their definitions, and checks a repeating complex element's comments
+    // (those before its `[`) at the object as its first item is read, when
+    // that item is an object (parseChildComplexInstance's commentContext).
+    // Where two are reported at one path, the first kept is so the first
+    // in that order.
+    if (_does(InstanceCheck.structure) && !allowComments) {
+      for (var g = 0; g < groups.length; g++) {
+        for (final element in groups[g].$2) {
+          for (final p in matched[g][element] ?? const <PropertyNode>[]) {
+            final key = p.key!.value;
+            final value = p.value;
+            if (key.startsWith('_') ||
+                _underDuplicate(p) ||
+                _isList(element) != true ||
+                value is! ArrayNode ||
+                value.children.isEmpty ||
+                value.children.first is! ObjectNode) {
+              continue;
+            }
+            final type = _typeOf(element, key, groups[g].$1);
+            if (type == null || _isPrimitive(type)) continue;
+            _comments(value, _parserPath(node));
+          }
+        }
       }
     }
     for (var g = 0; g < groups.length; g++) {
@@ -1181,6 +1381,19 @@ class _Walker {
       // parseChildPrimitiveInstance): a primitive whose value or `_`
       // partner has the wrong JSON shape is reported and not read at all.
       if (_isPrimitive(type)) {
+        // parseChildPrimitive: a string value not in quotes, at the
+        // owner, by its JSON name; it is still read.
+        final value = valueProperty?.value;
+        if (value is LiteralNode &&
+            value.unquoted &&
+            !_underDuplicate(valueProperty)) {
+          _writing(
+            _parserPath(owner),
+            "The JSON property '${valueProperty!.key?.value}' has no quotes "
+            "around the value of the property '${value.value}'",
+            node: value,
+          );
+        }
         if (!_primitiveShaped(
           owner,
           element,
@@ -1192,6 +1405,17 @@ class _Walker {
         }
       } else if (valueProperty != null) {
         _checkShape(owner, valueProperty, element, definitions, false);
+        // parseChildComplex: a repeating element's array, its extra comma
+        // at the element (its comments are the owner's: object).
+        final value = valueProperty.value;
+        if (_isList(element) == true &&
+            value is ArrayNode &&
+            !_underDuplicate(valueProperty)) {
+          _extraArrayComma(
+            value,
+            '${_parserPath(owner)}.${valueProperty.key?.value}',
+          );
+        }
       }
     }
     // The positions of a primitive HL7's parser did not read: no element
@@ -1200,6 +1424,7 @@ class _Walker {
     var unread = const <int>{};
     if (_isPrimitive(type)) {
       final skipped = await _primitive(
+        owner,
         definitions,
         element,
         type,
@@ -1342,6 +1567,7 @@ class _Walker {
   /// The positions not read (HL7's parser made no element of them), or
   /// null when none was.
   Future<Set<int>?> _primitive(
+    ObjectNode owner,
     Definitions definitions,
     ElementNode element,
     String type,
@@ -1370,6 +1596,15 @@ class _Walker {
     // validator's paths keep the JSON name.
     final prefix = anchor.path.substring(0, anchor.path.lastIndexOf('.') + 1);
     final npath = '$prefix${_tail(element.path)}';
+    // The same by HL7's parser's path for the owner, a choice above it
+    // named `x[x]`: where the problems in how the JSON is written go.
+    final writtenPrefix = '${_parserPath(owner)}.';
+    final written = structure && !_underDuplicate(anchor);
+    final writtenNpath = '$writtenPrefix${_tail(element.path)}';
+    if (written && inArray) {
+      _extraArrayComma(value, writtenNpath);
+      _extraArrayComma(partnerValue, writtenNpath);
+    }
     if (structure) {
       for (final MapEntry(key: i, value: why) in unread.entries) {
         switch (why) {
@@ -1392,6 +1627,17 @@ class _Walker {
               '($jsonName at $npath)',
               definitions.url,
             );
+          case (_Unread.unquoted, final Node m):
+            // parseChildPrimitive: an item not in quotes, at its own
+            // position, and not read.
+            if (written) {
+              _writing(
+                '$writtenPrefix$jsonName[$i]',
+                "The JSON property 'item' has no quotes around the value of "
+                    "the property '${(m as LiteralNode).value}'",
+                node: m,
+              );
+            }
           case (_Unread.empty, _):
             // HL7's JSON_PROPERTY_INVALID_ARRAY ("The JSON array for
             // ''{0}'' is invalid at index {1} - ...", Messages.properties),
@@ -1427,6 +1673,13 @@ class _Walker {
         if (!unread.containsKey(i) && (inArray ? at(value, i) : value) != null)
           (i, (inArray ? at(value, i) : value)!),
     ];
+    // parseChildPrimitiveInstance: the comments each value read was given,
+    // at npath (a partner's, by its object's walk).
+    if (written) {
+      for (final (_, item) in items) {
+        _comments(item, writtenNpath);
+      }
+    }
     for (final (index, item) in items) {
       if (item is! LiteralNode) continue;
       await _checkLiteral(
@@ -1507,8 +1760,10 @@ class _Walker {
             checked,
             checks,
             allowExamples: allowExamples,
+            allowComments: allowComments,
             parsedTo: parsed,
           )
+          .._reportsWriting = _reportsWriting
           .._types.addAll(_types)
           .._extensionDefinitions.addAll(_extensionDefinitions)
           .._valueSets.addAll(_valueSets)
@@ -1592,7 +1847,11 @@ class _Walker {
     for (var i = 0; i < count; i++) {
       final m = inArray ? _at(value, i) : value;
       final f = inArray ? _at(partnerValue, i) : partnerValue;
-      if (m != null && !(m is LiteralNode && m.value != null)) {
+      if (inArray && m is LiteralNode && m.unquoted) {
+        // HL7's parseChildPrimitive reports an item not in quotes
+        // (JSON_PROPERTY_VALUE_NO_QUOTES) in place of reading it.
+        unread[i] = (_Unread.unquoted, m);
+      } else if (m != null && !(m is LiteralNode && m.value != null)) {
         unread[i] = (_Unread.notSimple, m);
       } else if (f != null && f is! ObjectNode) {
         unread[i] = (_Unread.partnerNotObject, f);
@@ -2224,6 +2483,7 @@ class _Walker {
       final scratch = ValidationResults();
       final walker =
           _Walker(model, cache, root, scratch, checks)
+            .._reportsWriting = false
             .._types.addAll(_types)
             .._sliceTests = _sliceTests
             .._engines = _engines
@@ -3190,6 +3450,7 @@ class _Walker {
     final scratch = ValidationResults();
     final walker =
         _Walker(model, cache, root, scratch, checks)
+          .._reportsWriting = false
           .._types.addAll(_types)
           .._sliceTests = _sliceTests
           .._engines = _engines
@@ -3991,4 +4252,7 @@ enum _Unread {
 
   /// Neither the value nor the partner is there.
   empty,
+
+  /// An array's item is a string not in quotes (lenient parsing).
+  unquoted,
 }

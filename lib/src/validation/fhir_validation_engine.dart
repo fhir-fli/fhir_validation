@@ -10,7 +10,11 @@ import 'package:http/http.dart';
 /// A modular FHIR Validator over one version's [ValidationModel].
 class FhirValidationEngine {
   /// Creates the validator over [model].
-  const FhirValidationEngine(this.model, {this.allowExamples = false});
+  const FhirValidationEngine(
+    this.model, {
+    this.allowExamples = false,
+    this.allowComments = false,
+  });
 
   /// The version whose rules and definitions this validator applies.
   final ValidationModel<FhirNode> model;
@@ -25,6 +29,15 @@ class FhirValidationEngine {
   /// says `"examples": false` (ValidationTests.java).
   final bool allowExamples;
 
+  /// Whether `//` comments in a resource's JSON are let through, as HL7's
+  /// validator setting allowComments (InstanceValidator.setAllowComments,
+  /// which sets it on its JsonParser; hapifhir/org.hl7.fhir.core 89a4df6d).
+  /// HL7's parser reads every resource leniently, comments included, and
+  /// reports each one ("Comments are not allowed in JSON") unless this is
+  /// on. Off by default, as in HL7's validator; HL7's own test runner turns
+  /// it on when a test says `"allow-comments": true` (ValidationTests.java).
+  final bool allowComments;
+
   /// Validate a FHIR resource from a JSON string
   Future<ValidationResults> validateFhirString({
     required String structureToValidate,
@@ -32,38 +45,47 @@ class FhirValidationEngine {
     FhirNode? structureDefinition,
     ResourceCache? resourceCache,
   }) async {
-    // Only the decode belongs in the try. Validation itself used to sit in
+    // Only the parse belongs in the try. Validation itself used to sit in
     // here too, returned without await, so its exceptions escaped the catch
     // entirely — and awaiting it without moving it would have been worse,
     // reporting a genuine validation failure as 'Failed to parse resource
     // JSON'. The try now covers exactly what its message claims.
-    Map<String, dynamic> resourceMap;
+    //
+    // Read as HL7's JsonParser reads it: leniently (comments, missing and
+    // extra commas, words not in quotes; Settings.json5), what is not JSON
+    // reported by the walk, and nested no deeper than MAX_JSON_DEPTH,
+    // checked before the parse descends.
+    final Node node;
     try {
-      final decoded = json.decode(structureToValidate);
-      if (decoded is! Map<String, dynamic>) {
-        // HL7's JsonParser.parseSource: a resource is an object.
-        return ValidationResults()..addResult(
-          null,
-          'Failed to parse resource JSON: Unexpected content at start of '
-          'JSON: ${_tokenTypeName(decoded)}',
-          Severity.error,
-        );
-      }
-      resourceMap = decoded;
-    } on FormatException catch (e) {
-      final results = ValidationResults();
-      return results..addResult(
+      node = parse(
+        structureToValidate,
+        Settings(json5: true, maxDepth: _maxJsonDepth),
+        '',
+      );
+    } on JSONASTException catch (e) {
+      return ValidationResults()..addResult(
         null,
-        'Failed to parse resource JSON: $e',
+        'Failed to parse resource JSON: ${e.rawMessage}',
         Severity.error,
       );
     }
-    // The string itself is what is walked: decoding and encoding it again
-    // would lose a decimal's written text (`4.50` came back `4.5`, so a
-    // value fixed to 4.5 matched) and the lines and columns results give.
+    if (node is! ObjectNode) {
+      // HL7's JsonParser.parseSource: a resource is an object.
+      return ValidationResults()..addResult(
+        null,
+        'Failed to parse resource JSON: Unexpected content at start of '
+        'JSON: ${_tokenTypeName(node)}',
+        Severity.error,
+      );
+    }
+    // The string's own tree is what is walked: decoding and encoding it
+    // again would lose a decimal's written text (`4.50` came back `4.5`,
+    // so a value fixed to 4.5 matched) and the lines and columns results
+    // give.
     return _validate(
-      resourceMap,
+      _jsonOf(node)! as Map<String, dynamic>,
       structureToValidate,
+      parsed: node,
       structureDefinition: structureDefinition,
       resourceCache: resourceCache,
       client: client,
@@ -97,11 +119,12 @@ class FhirValidationEngine {
     client: client,
   );
 
-  /// Validates [structureToValidate], walked from [source] when given, else
-  /// from the map encoded.
+  /// Validates [structureToValidate], walked from [parsed] (the tree of
+  /// [source]) when given, else from the map encoded.
   Future<ValidationResults> _validate(
     Map<String, dynamic> structureToValidate,
     String? source, {
+    ObjectNode? parsed,
     Client? client,
     FhirNode? structureDefinition,
     ResourceCache? resourceCache,
@@ -194,6 +217,7 @@ class FhirValidationEngine {
     // Begin validation
     return _evaluateResource(
       source: source ?? jsonEncode(structureToValidate),
+      parsed: parsed,
       structureDefinition: sd,
       // HL7's JsonParser.parse: the resource is read as the type of the
       // definition its resourceDefinition names, when it names one (name =
@@ -209,20 +233,25 @@ class FhirValidationEngine {
   /// Evaluate a resource against its StructureDefinition
   Future<ValidationResults> _evaluateResource({
     required String source,
+    ObjectNode? parsed,
     required FhirNode structureDefinition,
     required String type,
     required ResourceCache resourceCache,
   }) async {
     final results = ValidationResults();
     Node node;
-    try {
-      node = parse(source, Settings(), type);
-    } on Exception catch (e) {
-      return results..addResult(
-        null,
-        'Failed to parse resource JSON: $e',
-        Severity.error,
-      );
+    if (parsed != null) {
+      node = _pathed(parsed, type);
+    } else {
+      try {
+        node = parse(source, Settings(), type);
+      } on JSONASTException catch (e) {
+        return results..addResult(
+          null,
+          'Failed to parse resource JSON: ${e.rawMessage}',
+          Severity.error,
+        );
+      }
     }
     if (node is! ObjectNode) {
       return results..addResult(
@@ -242,6 +271,7 @@ class FhirValidationEngine {
       checks: InstanceCheck.values.toSet(),
       structureDefinition: structureDefinition,
       allowExamples: allowExamples,
+      allowComments: allowComments,
     );
     return results;
   }
@@ -274,12 +304,51 @@ int _nestingDepth(Object? json) {
   return deepest;
 }
 
-/// The name HL7's JsonLexer.TokenType gives the first token of [value].
-String _tokenTypeName(Object? value) => switch (value) {
-  null => 'Null',
-  bool() => 'Boolean',
-  num() => 'Number',
-  String() => 'String',
-  List<dynamic>() => 'OpenArray',
-  _ => 'Open',
+/// The name HL7's JsonLexer.TokenType gives the first token of [node].
+String _tokenTypeName(Node node) => switch (node) {
+  ObjectNode() => 'Open',
+  ArrayNode() => 'OpenArray',
+  LiteralNode(value: null) => 'Null',
+  LiteralNode(value: bool()) => 'Boolean',
+  LiteralNode(value: num()) => 'Number',
+  _ => 'String',
 };
+
+/// The JSON value [node] holds, a later property of the same name taking
+/// the place of an earlier one, as `jsonDecode` has it. Its depth is
+/// bounded by the parse's maxDepth.
+Object? _jsonOf(Node? node) => switch (node) {
+  ObjectNode(:final children) => <String, dynamic>{
+    for (final p in children)
+      if (p.key != null) p.key!.value: _jsonOf(p.value),
+  },
+  ArrayNode(:final children) => [for (final c in children) _jsonOf(c)],
+  LiteralNode(:final value) => value,
+  _ => null,
+};
+
+/// [node] with each value's path under [type], as parse names them: the
+/// object itself [type], a property `type.name`, an array's items
+/// `path[i]`. Walked without recursion.
+ObjectNode _pathed(ObjectNode node, String type) {
+  final stack = <(Node, String)>[(node, type)];
+  while (stack.isNotEmpty) {
+    final (n, path) = stack.removeLast();
+    n.path = path;
+    switch (n) {
+      case ObjectNode(:final children):
+        for (final p in children) {
+          final key = p.key?.value;
+          if (key == null) continue;
+          p.path = '$path.$key';
+          if (p.value case final Node v) stack.add((v, p.path));
+        }
+      case ArrayNode(:final children):
+        for (var i = 0; i < children.length; i++) {
+          stack.add((children[i], '$path[$i]'));
+        }
+      default:
+    }
+  }
+  return node;
+}

@@ -1,5 +1,36 @@
 # fhir_validation
 
+## [0.13.21]
+
+A resource's JSON is read as HL7's validator reads it: leniently, then
+reporting what is not JSON (org.hl7.fhir.r5 elementmodel.JsonParser over
+the JSON5 reading of org.hl7.fhir.utilities json.parser.JsonParser,
+hapifhir/org.hl7.fhir.core 89a4df6d), each case checked against
+validator_cli 7.0.10 (-version 4.3.0):
+
+- `//` comments: "Comments are not allowed in JSON", at the value HL7
+  gives each comment to, unless the new `FhirValidationEngine.allowComments`
+  is on (HL7's allowComments; the HL7 test runner's `allow-comments`).
+- A missing comma ("A Comma is missing in the JSON", also on the first
+  property of the value after it), a comma after the last item ("There is
+  an extra comma at the end of the Object/Array in the JSON"), and names or
+  string values without quotes ("The JSON property ... has no quotes
+  around the name/value of the property ..."). These used to fail the
+  whole parse.
+- Paths as HL7's parser gives them: a choice by its definition's name
+  (`Observation.value[x]`), one message per path, the first in definition
+  order.
+- `json_to_ast`: `Settings(json5: true)` reads this way and
+  `Settings(maxDepth:)` refuses deeper nesting when the parse reaches it;
+  a line break written inside a string now counts toward later lines.
+  Default `Settings()` parses as before.
+- A JSON syntax error is reported as the parser's message ("Unexpected
+  token <]> at 15:11") in place of dart:convert's.
+
+HL7 test suite (fhir-test-cases 876e36e): R4 false flags 17 to 15 (both
+`json-comments-*-yes`); the json5 suite agrees 8 of 8, with HL7's lines
+and texts.
+
 ## [0.13.20]
 
 The JSON is read as HL7's elementmodel JsonParser reads it (hapifhir/
