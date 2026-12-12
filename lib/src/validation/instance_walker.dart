@@ -2312,11 +2312,12 @@ class _Walker {
     // HL7's Extension_EXT_Url_NotFound, besides the cardinality check's
     // minimum: no url, or an empty one (InstanceValidator.validateElement,
     // `eurl != null`, then `!Utilities.noString(url)`).
-    // A JSON null is no url either: HL7's parser makes no element of it.
+    // A JSON null, object or array is no url either: HL7's parser makes no
+    // element of it.
     final urlNode = node.getPropertyNode('url');
-    if ((urlNode == null ||
-            (urlNode is LiteralNode &&
-                (urlNode.value == null || urlNode.value == ''))) &&
+    if (!(urlNode is LiteralNode &&
+            urlNode.value != null &&
+            urlNode.value != '') &&
         _does(InstanceCheck.extensions)) {
       _error(
         node,
@@ -3327,9 +3328,13 @@ class _Walker {
           // HL7's parseChildComplex reads only an object (each item of an
           // array, or the one value); anything else is reported and is no
           // element to count.
+          // An array where a single value belongs is passed whole to
+          // parseChildComplexInstance, which reads no array: none.
           count +=
               value is ArrayNode
-                  ? value.children.whereType<ObjectNode>().length
+                  ? (_isList(element) == false
+                      ? 0
+                      : value.children.whereType<ObjectNode>().length)
                   : value is ObjectNode
                   ? 1
                   : 0;

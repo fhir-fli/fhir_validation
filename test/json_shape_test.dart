@@ -412,18 +412,35 @@ void main() {
         )),
       );
     });
-    test('a null url is no url', () async {
+    test('a null, object or array url is no url', () async {
+      for (final url in ['null', '{}', '["http://a.org/x"]']) {
+        expect(
+          await errors(
+            '{"resourceType":"Patient","extension":[{"url":$url,'
+            '"valueString":"x"}]}',
+          ),
+          contains((
+            'Patient.extension[0]',
+            'Extension.url is required in order to identify, use and '
+                'validate the extension',
+          )),
+          reason: url,
+        );
+      }
+    });
+    test('an array where one object belongs counts none', () async {
+      final found = await errors(
+        '{"resourceType":"Observation","status":"final",'
+        '"code":[{"text":"a"},{"text":"b"}]}',
+      );
       expect(
-        await errors(
-          '{"resourceType":"Patient","extension":[{"url":null,'
-          '"valueString":"x"}]}',
-        ),
+        found,
         contains((
-          'Patient.extension[0]',
-          'Extension.url is required in order to identify, use and '
-              'validate the extension',
+          'Observation',
+          'Observation.code: minimum required = 1, but only found 0',
         )),
       );
+      expect(found.map((e) => e.$2), isNot(contains(startsWith('Too many'))));
     });
     test('inside a partner, on its own line', () async {
       final r = await engine.validateFhirString(
