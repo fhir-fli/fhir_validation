@@ -252,6 +252,31 @@ class Token {
 
   /// The location of the token within the input source.
   ValidationLocation? loc;
+
+  /// Whether a string was written without quotes (lenient parsing,
+  /// [Settings.json5]).
+  bool unquoted = false;
+}
+
+/// A `//` comment in JSON read leniently ([Settings.json5]), as HL7's
+/// JsonLexer reads one (org.hl7.fhir.utilities json.parser, 89a4df6d): from
+/// the two slashes to the end of the line. Its position is the first
+/// slash's.
+class JsonComment {
+  /// A comment at [line] and [column], [offset] characters in.
+  const JsonComment(this.line, this.column, this.offset, this.text);
+
+  /// The line the comment starts on.
+  final int line;
+
+  /// The column of its first slash.
+  final int column;
+
+  /// The character offset of its first slash.
+  final int offset;
+
+  /// Its text, without the slashes, trimmed.
+  final String text;
 }
 
 /// Base class representing a node in the abstract syntax tree (AST).
@@ -270,6 +295,11 @@ class Node {
 
   /// The path to the node in the AST.
   String path = '';
+
+  /// The comments HL7's JSON parser would give this value: those read
+  /// since the value before it was made (JsonLexer.takeComments). Only
+  /// lenient parsing ([Settings.json5]) reads comments.
+  final List<JsonComment> comments = <JsonComment>[];
 
   /// Gets a child node associated with a given property name in an object.
   Node? getPropertyNode(String propertyName) {
@@ -413,6 +443,10 @@ class ObjectNode extends Node {
   /// The children nodes of the object.
   final List<PropertyNode> children = <PropertyNode>[];
 
+  /// Where the comma after its last property is, when one is there
+  /// (lenient parsing, [Settings.json5]; HL7's JsonObject.isExtraComma).
+  Loc? extraComma;
+
   @override
   // ignore: avoid_equals_and_hash_code_on_mutable_classes, hash_and_equals
   bool operator ==(Object other) =>
@@ -452,6 +486,10 @@ class ArrayNode extends Node {
   /// The children nodes of the array.
   final List<Node> children = <Node>[];
 
+  /// Where the comma after its last item is, when one is there (lenient
+  /// parsing, [Settings.json5]; HL7's JsonArray.isExtraComma).
+  Loc? extraComma;
+
   @override
   // ignore: avoid_equals_and_hash_code_on_mutable_classes, hash_and_equals
   bool operator ==(Object other) =>
@@ -480,6 +518,14 @@ class PropertyNode extends Node {
   /// The value of the property.
   Node? value;
 
+  /// Whether its name was written without quotes (lenient parsing,
+  /// [Settings.json5]; HL7's JsonProperty.isUnquotedName).
+  bool unquotedName = false;
+
+  /// Whether no comma came between it and the property before it (lenient
+  /// parsing, [Settings.json5]; HL7's JsonProperty.isNoComma).
+  bool noComma = false;
+
   @override
   // ignore: avoid_equals_and_hash_code_on_mutable_classes, hash_and_equals
   bool operator ==(Object other) =>
@@ -504,6 +550,10 @@ class LiteralNode extends Node {
 
   /// The raw value of the node.
   final String? raw;
+
+  /// Whether a string was written without quotes (lenient parsing,
+  /// [Settings.json5]; HL7's isUnquotedValue).
+  bool unquoted = false;
 
   @override
   // ignore: avoid_equals_and_hash_code_on_mutable_classes, hash_and_equals
@@ -564,7 +614,31 @@ class Settings {
     this.tabSize = 4,
     this.loc = true,
     this.source,
+    this.json5 = false,
+    this.maxDepth,
   });
+
+  /// Whether JSON is read as HL7's validator reads it, which parses every
+  /// resource leniently (org.hl7.fhir.r5 elementmodel.JsonParser calls
+  /// org.hl7.fhir.utilities json.parser.JsonParser.parseObject with
+  /// isJson5 true, 89a4df6d) and reports afterwards what was not JSON:
+  /// `//` comments are read ([Node.comments]); a property or array item
+  /// may follow the one before it with no comma ([PropertyNode.noComma]);
+  /// a comma may follow the last of an object or array
+  /// ([ObjectNode.extraComma], [ArrayNode.extraComma]); a name or string
+  /// may be written without quotes when it is a word of letters, digits,
+  /// `_`, `.` and `-` starting with a letter or `_` ([PropertyNode.
+  /// unquotedName], [LiteralNode.unquoted]).
+  final bool json5;
+
+  /// How deeply objects and arrays may nest, the outermost counting 1; a
+  /// document nested deeper is refused when the parse reaches the level
+  /// past it, so that it fails with a [JSONASTException], not a stack
+  /// overflow. Null for no limit.
+  final int? maxDepth;
+
+  /// How many objects and arrays the parse is inside.
+  int _depth = 0;
 
   /// The number of extra lines to display around an error.
   final int extraLines;
@@ -671,6 +745,25 @@ ValueIndex<ObjectNode>? parseObject(
   Settings settings,
   String path,
 ) {
+  if (oldIndex >= tokenList.length ||
+      tokenList[oldIndex].type != TokenType.LEFT_BRACE) {
+    return null;
+  }
+  _enter(input, tokenList[oldIndex], settings);
+  try {
+    return _parseObject(input, tokenList, oldIndex, settings, path);
+  } finally {
+    settings._depth--;
+  }
+}
+
+ValueIndex<ObjectNode>? _parseObject(
+  String input,
+  List<Token> tokenList,
+  int oldIndex,
+  Settings settings,
+  String path,
+) {
   var index = oldIndex;
   late Token startToken;
   final object = ObjectNode(path: path);
@@ -713,6 +806,7 @@ ValueIndex<ObjectNode>? parseObject(
             '$path.',
           );
           if (property != null) {
+            property.value.parent = object;
             object.children.add(property.value);
             state = _ObjectState.PROPERTY;
             index = property.index;
@@ -754,6 +848,25 @@ ValueIndex<ObjectNode>? parseObject(
         } else if (token.type == TokenType.COMMA) {
           state = _ObjectState.COMMA;
           index++;
+        } else if (settings.json5 && token.type == TokenType.STRING) {
+          // HL7's JsonParser.next: with allowNoComma, a name where the
+          // comma belongs starts the next property.
+          final property = parseProperty(
+            input,
+            tokenList,
+            index,
+            settings,
+            '$path.',
+          );
+          if (property == null) {
+            throw _unexpected(input, token, settings);
+          }
+          property.value
+            ..parent = object
+            ..noComma = true;
+          _inheritNoComma(property.value.value);
+          index = property.index;
+          object.children.add(property.value);
         } else {
           final src = settings.source ?? '';
           final msg = unexpectedToken(
@@ -772,6 +885,23 @@ ValueIndex<ObjectNode>? parseObject(
         }
 
       case _ObjectState.COMMA:
+        if (settings.json5 && token.type == TokenType.RIGHT_BRACE) {
+          // HL7's JsonParser.next: with allowNoComma, a close after the
+          // comma ends the object, which records the comma.
+          final comma = tokenList[index - 1].loc!.start;
+          object
+            ..extraComma = Loc(line: comma.line, column: comma.column)
+            ..loc = ValidationLocation.create(
+              startToken.loc!.start.line,
+              startToken.loc!.start.column,
+              startToken.loc!.start.offset,
+              token.loc!.end.line,
+              token.loc!.end.column,
+              token.loc!.end.offset,
+              settings.source ?? '',
+            );
+          return ValueIndex<ObjectNode>(object, index + 1);
+        }
         final property = parseProperty(
           input,
           tokenList,
@@ -835,7 +965,8 @@ ValueIndex<PropertyNode>? parseProperty(
           startToken = token;
           property
             ..key = key
-            ..path = '$path$value';
+            ..path = '$path$value'
+            ..unquotedName = token.unquoted;
           state = _PropertyState.KEY;
           index++;
         } else {
@@ -891,6 +1022,25 @@ ValueIndex<PropertyNode>? parseProperty(
 
 /// Tokenizes a JSON string into a list of tokens.
 ValueIndex<ArrayNode>? parseArray(
+  String input,
+  List<Token> tokenList,
+  int oldIndex,
+  Settings settings,
+  String path,
+) {
+  if (oldIndex >= tokenList.length ||
+      tokenList[oldIndex].type != TokenType.LEFT_BRACKET) {
+    return null;
+  }
+  _enter(input, tokenList[oldIndex], settings);
+  try {
+    return _parseArray(input, tokenList, oldIndex, settings, path);
+  } finally {
+    settings._depth--;
+  }
+}
+
+ValueIndex<ArrayNode>? _parseArray(
   String input,
   List<Token> tokenList,
   int oldIndex,
@@ -957,6 +1107,20 @@ ValueIndex<ArrayNode>? parseArray(
         } else if (token.type == TokenType.COMMA) {
           state = _ArrayState.COMMA;
           index++;
+        } else if (settings.json5 && _startsValue(token.type)) {
+          // HL7's JsonParser.next: with allowNoComma, a value where the
+          // comma belongs is the next item (which HL7 does not report).
+          final value = _parseValue(
+            input,
+            tokenList,
+            index,
+            settings,
+            '$path[${array.children.length}]',
+          );
+          value.value.parent = array;
+          index = value.index;
+          array.children.add(value.value as Node);
+          _inheritNoComma(value.value as Node);
         } else {
           final src = settings.source ?? '';
           final msg = unexpectedToken(
@@ -975,6 +1139,23 @@ ValueIndex<ArrayNode>? parseArray(
         }
 
       case _ArrayState.COMMA:
+        if (settings.json5 && token.type == TokenType.RIGHT_BRACKET) {
+          // HL7's JsonParser.next: a close after the comma ends the array,
+          // which records the comma.
+          final comma = tokenList[index - 1].loc!.start;
+          array
+            ..extraComma = Loc(line: comma.line, column: comma.column)
+            ..loc = ValidationLocation.create(
+              startToken.loc!.start.line,
+              startToken.loc!.start.column,
+              startToken.loc!.start.offset,
+              token.loc!.end.line,
+              token.loc!.end.column,
+              token.loc!.end.offset,
+              settings.source ?? '',
+            );
+          return ValueIndex<ArrayNode>(array, index + 1);
+        }
         final value = _parseValue(
           input,
           tokenList,
@@ -1029,7 +1210,10 @@ ValueIndex<LiteralNode>? parseLiteral(
       return null;
   }
 
-  final literal = LiteralNode(value, token.value, path: path)..loc = token.loc;
+  final literal =
+      LiteralNode(value, token.value, path: path)
+        ..loc = token.loc
+        ..unquoted = token.unquoted;
   return ValueIndex<LiteralNode>(literal, index + 1);
 }
 
@@ -1097,16 +1281,22 @@ ValueIndex<dynamic> _parseValue(
 
 /// Tokenizes a JSON string into a list of tokens.
 Node parse(String input, Settings settings, String path) {
-  final tokenList = tokenize(input, settings);
+  final comments = <JsonComment>[];
+  final tokenList = tokenize(input, settings, comments);
 
   if (tokenList.isEmpty) {
     throw errorEof(input, tokenList, settings);
   }
+  settings._depth = 0;
 
   final value = _parseValue(input, tokenList, 0, settings, path);
 
   if (value.index == tokenList.length) {
-    return value.value as Node;
+    final node = value.value as Node;
+    if (comments.isNotEmpty) {
+      _giveComments(node, comments, tokenList, input.length);
+    }
+    return node;
   }
 
   final token = tokenList[value.index];
@@ -1124,6 +1314,133 @@ Node parse(String input, Settings settings, String path) {
     token.loc!.start.line,
     token.loc!.start.column,
   );
+}
+
+/// The error for an unexpected [token].
+JSONASTException _unexpected(String input, Token token, Settings settings) {
+  final src = settings.source ?? '';
+  return JSONASTException(
+    unexpectedToken(
+      astSubstring(input, token.loc!.start.offset, token.loc!.end.offset),
+      src,
+      token.loc!.start.line,
+      token.loc!.start.column,
+    ),
+    input,
+    src,
+    token.loc!.start.line,
+    token.loc!.start.column,
+  );
+}
+
+/// Marks the first property of [value] and of each first value inside it
+/// as following no comma: HL7's JsonParser sets itemNoComma when the comma
+/// is missing and clears it only once an item has been read, so the first
+/// property of an object (or of the first object in an array) given where
+/// the comma was missing is recorded as missing one too (validator_cli
+/// 7.0.10: `"id": "x" "_id": {"extension": [{"url": ...` reports at
+/// Patient, Patient.id and Patient.id.extension[0]).
+void _inheritNoComma(Node? value) {
+  var node = value;
+  while (true) {
+    switch (node) {
+      case ObjectNode(:final children) when children.isNotEmpty:
+        children.first.noComma = true;
+        node = children.first.value;
+      case ArrayNode(:final children) when children.isNotEmpty:
+        node = children.first;
+      default:
+        return;
+    }
+  }
+}
+
+/// Whether a token of [type] starts a value (HL7's
+/// JsonLexer.TokenType.isValueType).
+bool _startsValue(TokenType? type) => switch (type) {
+  TokenType.LEFT_BRACE ||
+  TokenType.LEFT_BRACKET ||
+  TokenType.STRING ||
+  TokenType.NUMBER ||
+  TokenType.TRUE ||
+  TokenType.FALSE ||
+  TokenType.NULL => true,
+  _ => false,
+};
+
+/// Counts one more object or array open at [token], refusing it past
+/// [Settings.maxDepth] as HL7's JsonParser refuses a readObject or
+/// readArray past MAX_JSON_DEPTH: when the parse reaches it, so an earlier
+/// syntax error is the one reported.
+void _enter(String input, Token token, Settings settings) {
+  settings._depth++;
+  final max = settings.maxDepth;
+  if (max != null && settings._depth > max) {
+    settings._depth--;
+    final src = settings.source ?? '';
+    throw JSONASTException(
+      'Exceeded maximum JSON nesting depth of $max',
+      input,
+      src,
+      token.loc!.start.line,
+      token.loc!.start.column,
+    );
+  }
+}
+
+/// Gives each of [comments] to the value HL7's JSON parser gives it
+/// (JsonLexer.takeComments, called as each JsonElement is made): values
+/// are made in document order, each taking the comments read so far. Its
+/// lexer reads one token ahead of an object or array (made at its `{` or
+/// `[`) and two ahead of a primitive (made once the token after it is
+/// read), so a comment just after a primitive is that primitive's. A
+/// comment no value is made after (before the last `}`, or after it) is
+/// no value's.
+void _giveComments(
+  Node root,
+  List<JsonComment> comments,
+  List<Token> tokenList,
+  int length,
+) {
+  // Where the token after the one at [offset] starts.
+  int afterToken(int endOffset) {
+    var lo = 0;
+    var hi = tokenList.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (tokenList[mid].loc!.start.offset < endOffset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo < tokenList.length ? tokenList[lo].loc!.start.offset : length;
+  }
+
+  var next = 0;
+  final stack = <Node>[root];
+  while (stack.isNotEmpty && next < comments.length) {
+    final node = stack.removeLast();
+    final loc = node.loc;
+    if (loc == null) continue;
+    final horizon =
+        node is LiteralNode ? afterToken(loc.end.offset) : loc.start.offset;
+    while (next < comments.length && comments[next].offset < horizon) {
+      node.comments.add(comments[next++]);
+    }
+    switch (node) {
+      case ObjectNode(:final children):
+        for (var i = children.length - 1; i >= 0; i--) {
+          final value = children[i].value;
+          if (value != null) stack.add(value);
+        }
+      case ArrayNode(:final children):
+        for (var i = children.length - 1; i >= 0; i--) {
+          stack.add(children[i]);
+        }
+      default:
+    }
+  }
 }
 
 /// Tokenizes a JSON string into a list of tokens.
@@ -1228,6 +1545,32 @@ Token? parseChar(String input, int index, int line, int column) {
   return null;
 }
 
+/// A word HL7's JsonLexer reads without quotes (lenient parsing,
+/// [Settings.json5]): a letter (A-Z, a-z, its Utilities.isAlphabetic) or
+/// `_`, then letters, digits, `_`, `.` and `-`. `true`, `false` and `null`
+/// are those values; any other word is a string not in quotes.
+Token? parseWord(String input, int index, int line, int column) {
+  bool letter(int c) =>
+      (c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || c == 0x5f;
+  bool digit(int c) => c >= 0x30 && c <= 0x39;
+  if (!letter(input.codeUnitAt(index))) return null;
+  var end = index + 1;
+  while (end < input.length) {
+    final c = input.codeUnitAt(end);
+    if (!(letter(c) || digit(c) || c == 0x2e || c == 0x2d)) break;
+    end++;
+  }
+  final word = input.substring(index, end);
+  final keyword = keywordTokensMap[word];
+  return Token(
+    keyword ?? TokenType.STRING,
+    line,
+    column + (end - index),
+    end,
+    word,
+  )..unquoted = keyword == null;
+}
+
 /// Tokenizes a JSON string into a list of tokens.
 Token? parseKeyword(String input, int index, int line, int column) {
   final entries = keywordTokensMap.entries;
@@ -1268,10 +1611,17 @@ Token? parseString(String input, int oldIndex, int line, int column) {
           state = _StringState.ESCAPE;
         } else if (char == '"') {
           index++;
+          // A line break written raw inside the string starts a new line,
+          // as HL7's JsonLexer counts each '\n' (getNextChar).
+          final lastBreak = input.lastIndexOf('\n', index - 1);
+          final breaks =
+              lastBreak < startIndex
+                  ? 0
+                  : '\n'.allMatches(input.substring(startIndex, index)).length;
           return Token(
             TokenType.STRING,
-            line,
-            column + (index - startIndex),
+            line + breaks,
+            breaks == 0 ? column + (index - startIndex) : index - lastBreak,
             index,
             stringBuffer.toString(),
           );
@@ -1420,7 +1770,14 @@ Token? parseNumber(String input, int oldIndex, int line, int column) {
 }
 
 /// Tokenizes a JSON string into a list of tokens.
-List<Token> tokenize(String input, Settings settings) {
+///
+/// Read leniently ([Settings.json5]), `//` comments are skipped, each added
+/// to [comments] when given, and a word not in quotes is a string.
+List<Token> tokenize(
+  String input,
+  Settings settings, [
+  List<JsonComment>? comments,
+]) {
   var line = 1;
   var column = 1;
   var index = 0;
@@ -1435,7 +1792,29 @@ List<Token> tokenize(String input, Settings settings) {
       continue;
     }
 
-    final token = _parseToken(input, index, line, column);
+    // HL7's JsonLexer.next: a comment runs from `//` to the end of the
+    // line, which is then read as whitespace.
+    if (settings.json5 && input.startsWith('//', index)) {
+      var end = index + 2;
+      while (end < input.length && input[end] != '\r' && input[end] != '\n') {
+        end++;
+      }
+      comments?.add(
+        JsonComment(
+          line,
+          column,
+          index,
+          input.substring(index + 2, end).trim(),
+        ),
+      );
+      column += end - index;
+      index = end;
+      continue;
+    }
+
+    final token =
+        (settings.json5 ? parseWord(input, index, line, column) : null) ??
+        _parseToken(input, index, line, column);
 
     if (token != null) {
       final src = settings.source ?? '';

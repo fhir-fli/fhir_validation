@@ -12,7 +12,7 @@ run: 1017; threw: 0
   not run: format jwt: 1
 
      version   run  agree  missed falseflag  agree%
-         4.0   696    506     173        17   72.7%
+         4.0   696    508     173        15   73.0%
          4.3     9      6       3         0   66.7%
          5.0   312    230      80         2   73.7%
 
@@ -24,7 +24,7 @@ run: 1017; threw: 0
          fmt    22     20       2         0   90.9%
      general   151    126      24         1   83.4%
   invariants    11      8       1         2   72.7%
-       json5     8      6       0         2   75.0%
+       json5     8      8       0         0  100.0%
   matchetype    41     40       0         1   97.6%
      measure    27     21       6         0   77.8%
 package-versioning    12     12       0         0  100.0%
@@ -44,4 +44,4 @@ tx-knowledge    95     94       1         0   98.9%
 
 HL7 invalid: 445; we also call invalid: 189
   missed where every HL7 error came from a terminology server: 21
-HL7 valid: 572; we also call valid: 553
+HL7 valid: 572; we also call valid: 555
