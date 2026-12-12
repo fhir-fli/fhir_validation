@@ -389,6 +389,42 @@ void main() {
         ]),
       );
     });
+    test('counts only the objects of a complex list', () async {
+      // HL7's parseChildComplex reads no string where an Identifier
+      // belongs: 1 found, not 2.
+      final url = observationProfile(
+        'two-ids-again',
+        'Observation.identifier',
+        {
+          'min': 2,
+        },
+      );
+      final found = await errors(
+        '{"resourceType":"Observation","meta":{"profile":["$url"]},'
+        '"identifier":[{"value":"a"},"x"],"status":"final",'
+        '"code":{"text":"x"}}',
+      );
+      expect(
+        found,
+        contains((
+          'Observation',
+          'Observation.identifier: minimum required = 2, but only found 1',
+        )),
+      );
+    });
+    test('a null url is no url', () async {
+      expect(
+        await errors(
+          '{"resourceType":"Patient","extension":[{"url":null,'
+          '"valueString":"x"}]}',
+        ),
+        contains((
+          'Patient.extension[0]',
+          'Extension.url is required in order to identify, use and '
+              'validate the extension',
+        )),
+      );
+    });
     test('inside a partner, on its own line', () async {
       final r = await engine.validateFhirString(
         structureToValidate:
