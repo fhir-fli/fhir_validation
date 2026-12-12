@@ -411,27 +411,11 @@ class _Walker {
     return '${_parserPath(parent)}$step';
   }
 
-  /// Whether [node] is, or is inside, the value of a property that repeats
-  /// an earlier name in its object: HL7's JsonParser reads only the first
-  /// (getJsonPropertyByName) and nothing of the others' values.
-  bool _underDuplicate(Node? node) {
-    for (var n = node; n != null; n = n.parent) {
-      if (n is! PropertyNode) continue;
-      final owner = n.parent;
-      if (owner is! ObjectNode) continue;
-      final key = n.key?.value;
-      final first = owner.children.firstWhere((c) => c.key?.value == key);
-      if (!identical(first, n)) return true;
-    }
-    return false;
-  }
-
   /// What HL7 reports of how a resource it does not read inside another
   /// is written (no or an unknown resourceType): its comments
   /// (checkObject, before parseResource) and an extra comma after its last
   /// property (parseResource); not its children.
   void _writtenUnreadResource(ObjectNode node) {
-    if (_underDuplicate(node)) return;
     final path = _parserPath(node);
     _comments(node, path);
     if (node.extraComma case final Loc at) {
@@ -895,9 +879,7 @@ class _Walker {
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
       _parseError(node, 'Object must have some content', definitions.url);
     }
-    if (_does(InstanceCheck.structure) && !_underDuplicate(node)) {
-      _writtenObject(node, _parserPath(node));
-    }
+    if (_does(InstanceCheck.structure)) _writtenObject(node, _parserPath(node));
     if (isResource) {
       // The type the resource is read as: its resourceType's or, for the
       // resource validated, that of the definition its resourceDefinition
@@ -929,6 +911,11 @@ class _Walker {
     final matched = [
       for (final _ in groups) <ElementNode, List<PropertyNode>>{},
     ];
+    // HL7's JsonParser reads only the first property of a name
+    // (getJsonPropertyByName); a later one is not read, and is reported
+    // once the first was (checkNotProcessed: DUPLICATE_JSON_PROPERTY_KEY).
+    final firstFound = <String, PropertyNode>{};
+    final duplicates = <(PropertyNode, PropertyNode)>[];
     for (final property in node.children) {
       final key = property.key?.value;
       if (key == null) continue;
@@ -937,6 +924,10 @@ class _Walker {
       // JsonParser.checkNotProcessed).
       if (isResource &&
           (key == 'resourceType' || key == 'resourceDefinition')) {
+        continue;
+      }
+      if (firstFound[key] case final PropertyNode first) {
+        duplicates.add((first, property));
         continue;
       }
       final name = key.startsWith('_') ? key.substring(1) : key;
@@ -949,6 +940,7 @@ class _Walker {
         if (element != null) {
           (matched[g][element] ??= []).add(property);
           found = true;
+          firstFound[key] = property;
         }
       }
       if (!found && _does(InstanceCheck.structure)) {
@@ -1015,6 +1007,28 @@ class _Walker {
         }
         m.removeWhere((_, properties) => properties.isEmpty);
       }
+      // A repeat of a name read is a duplicate; of a choice's name left
+      // unread, as unknown as that one.
+      for (final (first, duplicate) in duplicates) {
+        final read = matched.any(
+          (m) => m.values.any((ps) => ps.any((p) => identical(p, first))),
+        );
+        if (read) {
+          _parseErrorAt(
+            duplicate.value ?? duplicate,
+            _parserPath(node),
+            "The JSON property '${duplicate.key!.value}' is a duplicate and "
+            'will be ignored',
+            null,
+          );
+        } else {
+          _parseError(
+            duplicate,
+            'Element not found in StructureDefinition',
+            null,
+          );
+        }
+      }
     }
     // HL7's JsonParser.parseChildren reads the children in the order of
     // their definitions, and checks a repeating complex element's comments
@@ -1029,7 +1043,6 @@ class _Walker {
             final key = p.key!.value;
             final value = p.value;
             if (key.startsWith('_') ||
-                _underDuplicate(p) ||
                 _isList(element) != true ||
                 value is! ArrayNode ||
                 value.children.isEmpty ||
@@ -1384,9 +1397,7 @@ class _Walker {
         // parseChildPrimitive: a string value not in quotes, at the
         // owner, by its JSON name; it is still read.
         final value = valueProperty?.value;
-        if (value is LiteralNode &&
-            value.unquoted &&
-            !_underDuplicate(valueProperty)) {
+        if (value is LiteralNode && value.unquoted) {
           _writing(
             _parserPath(owner),
             "The JSON property '${valueProperty!.key?.value}' has no quotes "
@@ -1408,9 +1419,7 @@ class _Walker {
         // parseChildComplex: a repeating element's array, its extra comma
         // at the element (its comments are the owner's: object).
         final value = valueProperty.value;
-        if (_isList(element) == true &&
-            value is ArrayNode &&
-            !_underDuplicate(valueProperty)) {
+        if (_isList(element) == true && value is ArrayNode) {
           _extraArrayComma(
             value,
             '${_parserPath(owner)}.${valueProperty.key?.value}',
@@ -1599,7 +1608,7 @@ class _Walker {
     // The same by HL7's parser's path for the owner, a choice above it
     // named `x[x]`: where the problems in how the JSON is written go.
     final writtenPrefix = '${_parserPath(owner)}.';
-    final written = structure && !_underDuplicate(anchor);
+    final written = structure;
     final writtenNpath = '$writtenPrefix${_tail(element.path)}';
     if (written && inArray) {
       _extraArrayComma(value, writtenNpath);

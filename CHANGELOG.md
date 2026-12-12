@@ -26,10 +26,18 @@ validator_cli 7.0.10 (-version 4.3.0):
   Default `Settings()` parses as before.
 - A JSON syntax error is reported as the parser's message ("Unexpected
   token <]> at 15:11") in place of dart:convert's.
+- A property name given twice: the first is read and the later one
+  reported, "The JSON property 'X' is a duplicate and will be ignored"
+  (JsonParser.getJsonPropertyByName, DUPLICATE_JSON_PROPERTY_KEY), where the
+  last used to be read and counted ("Too many elements"). Constraints see
+  the first too.
+- `getNodePath` no longer stops short at an object's first property (its
+  parent link was not set).
 
 HL7 test suite (fhir-test-cases 876e36e): R4 false flags 17 to 15 (both
 `json-comments-*-yes`); the json5 suite agrees 8 of 8, with HL7's lines
-and texts.
+and texts, as do `mcode-pat-bad`, `list-bad-syntax-json` and
+`patient-duplicate`.
 
 ## [0.13.20]
 

@@ -27,6 +27,7 @@ void main() {
     'A Comma is missing in the JSON',
     'There is an extra comma',
     'has no quotes around',
+    'is a duplicate and will be ignored',
   ];
 
   Future<Set<(int?, String, String)>> writing(
@@ -416,8 +417,15 @@ void main() {
     });
   });
 
-  // HL7 reads only the first property of a name; nothing of a later
-  // one's value is reported (its comments, quotes, commas inside it).
+  // HL7 reads only the first property of a name: what is written in it is
+  // reported, nothing of a later one's value, which is "a duplicate and
+  // will be ignored", at the object.
+  String dup(String name) =>
+      "The JSON property '$name' is a duplicate and will be ignored";
+  const extraObject =
+      'There is an extra comma at the end of the Object in the JSON';
+  const extraArray =
+      'There is an extra comma at the end of the Array in the JSON';
   // Starts on its first line, so its lines are the probe's.
   // ignore: leading_newlines_in_multiline_strings
   const duplicates = '''{
@@ -437,10 +445,88 @@ void main() {
   "maritalStatus" : { "text" : "b" "id" : "x", },
   "active" : true
 }''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const dupArray = '''{
+  "resourceType": "Patient",
+  "name": [{"family": "a", // cb1
+     }, ],
+  "name": [{"family": "b"}]
+}''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const dupComplex = '''{
+  "resourceType": "Patient",
+  "maritalStatus": {"text": "a", },
+  "maritalStatus": {"text": "b"}
+}''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const dupUnquoted = '''{
+  "resourceType": "Patient",
+  "gender": male,
+  "gender": "female"
+}''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const dupItems = '''{
+  "resourceType": "Patient",
+  "name": [{"given": ["a", b, ], "given": ["c"]}]
+}''';
+  // Starts on its first line, so its lines are the probe's.
+  // ignore: leading_newlines_in_multiline_strings
+  const dupPartner = '''{
+  "resourceType": "Patient",
+  "birthDate": "2000-01-01",
+  "_birthDate": { // c11
+    "extension": [{"url": "http://example.org/x", "valueString": "q"}],
+  },
+  "birthDate": "2000-01-02",
+  "_birthDate": { "id": "r", }
+}''';
 
-  test('nothing of a duplicate property is read', () async {
-    expect(await writing(duplicates), isEmpty);
-    expect(await writing(duplicateObject), isEmpty);
+  test('the first of a repeated name is read, the others not', () async {
+    expect(await writing(duplicates), {
+      (6, 'Patient', dup('identifier')),
+      (8, 'Patient', dup('gender')),
+    });
+    expect(await writing(duplicateObject), {
+      (4, 'Patient', dup('maritalStatus')),
+    });
+    expect(await writing(dupArray), {
+      (4, 'Patient.name', extraArray),
+      (3, 'Patient.name[0]', extraObject),
+      (5, 'Patient', dup('name')),
+    });
+    expect(await writing(dupComplex), {
+      (3, 'Patient.maritalStatus', extraObject),
+      (4, 'Patient', dup('maritalStatus')),
+    });
+    expect(await writing(dupUnquoted), {
+      (
+        3,
+        'Patient',
+        "The JSON property 'gender' has no quotes around the value of the "
+            "property 'male'",
+      ),
+      (4, 'Patient', dup('gender')),
+    });
+    expect(await writing(dupItems), {
+      (3, 'Patient.name[0].given', extraArray),
+      (
+        3,
+        'Patient.name[0].given[1]',
+        "The JSON property 'item' has no quotes around the value of the "
+            "property 'b'",
+      ),
+      (3, 'Patient.name[0]', dup('given')),
+    });
+    expect(await writing(dupPartner), {
+      (4, 'Patient.birthDate', comment),
+      (5, 'Patient.birthDate', extraObject),
+      (7, 'Patient', dup('birthDate')),
+      (8, 'Patient', dup('_birthDate')),
+    });
   });
 
   // A resource inside another with no or an unknown resourceType: its own
@@ -479,10 +565,6 @@ void main() {
 }''';
 
   test('a contained resource HL7 does not read', () async {
-    const extraObject =
-        'There is an extra comma at the end of the Object in the JSON';
-    const extraArray =
-        'There is an extra comma at the end of the Array in the JSON';
     expect(await writing(unknownResources), {
       (7, 'Patient.contained[0]', extraObject),
       (10, 'Patient.contained[1]', extraObject),

@@ -456,7 +456,9 @@ Map<String, dynamic> _objectNodeToMap(ObjectNode node) {
     if (property.key?.value == null) {
       throw Exception('PropertyNode key is null');
     }
-    map[property.key!.value] = _nodeToMap(property.value!);
+    // HL7's element tree holds the first property of a name only
+    // (JsonParser.getJsonPropertyByName); later ones are not read.
+    map.putIfAbsent(property.key!.value, () => _nodeToMap(property.value!));
   }
   return map;
 }
