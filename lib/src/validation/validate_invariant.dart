@@ -391,7 +391,9 @@ bool _isJsonScalar(Object? value) =>
 /// Whether a result is already recorded inside [node].
 bool _aPartWasReported(Node node, ValidationResults results) {
   final prefix = '${node.path}.';
-  return results.results.any((r) => r.path.startsWith(prefix));
+  // A required part that is missing is reported at the node itself.
+  return results.results.any((r) => r.path.startsWith(prefix)) ||
+      results.missingResults.any((r) => r.path == node.path);
 }
 
 /// A FHIRPath engine over the version's binding and the same cache the rest

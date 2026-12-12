@@ -281,4 +281,125 @@ void main() {
       },
     );
   });
+
+  /// A profile on Observation whose element [id] gets [changes].
+  String observationProfile(
+    String name,
+    String id,
+    Map<String, Object> changes,
+  ) {
+    final sd =
+        fhirJsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Observation.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final url = 'http://example.org/StructureDefinition/$name';
+    sd
+      ..['url'] = url
+      ..['derivation'] = 'constraint'
+      ..['baseDefinition'] =
+          'http://hl7.org/fhir/StructureDefinition/Observation'
+      ..remove('differential');
+    final elements =
+        (sd['snapshot'] as Map<String, dynamic>)['element'] as List<dynamic>;
+    for (final e in elements.cast<Map<String, dynamic>>()) {
+      if (e['id'] == id) e.addAll(changes);
+    }
+    cache.see(JsonNode.resource(sd));
+    return url;
+  }
+
+  // validator_cli 7.0.10 (-version 4.3.0), errors only.
+  group('read once, by the base definition', () {
+    test("a complex type's _ partner reads nothing", () async {
+      expect(
+        await errors(
+          '{"resourceType":"Observation","status":"final",'
+          '"code":{"text":"a"},"_valueQuantity":{"id":"q"},'
+          '"valueString":"hello"}',
+        ),
+        [
+          (
+            'Observation._valueQuantity',
+            'Element not found in StructureDefinition',
+          ),
+        ],
+      );
+    });
+    test("a choice's first type is the base's, whatever the profile", () async {
+      // The profile lists string first; the base lists CodeableConcept
+      // first, and HL7 parses by the base: valueString is unknown, once.
+      final url = observationProfile('string-first', 'Observation.value[x]', {
+        'type': [
+          {'code': 'string'},
+          {'code': 'CodeableConcept'},
+        ],
+      });
+      expect(
+        await errors(
+          '{"resourceType":"Observation","meta":{"profile":["$url"]},'
+          '"status":"final","code":{"text":"x"},"valueString":"a",'
+          '"valueCodeableConcept":{"text":"c"}}',
+        ),
+        [
+          (
+            'Observation.valueString',
+            'Element not found in StructureDefinition',
+          ),
+        ],
+      );
+    });
+  });
+  group('a minimum', () {
+    test('partly met is reported', () async {
+      final url = observationProfile('two-ids', 'Observation.identifier', {
+        'min': 2,
+      });
+      expect(
+        await errors(
+          '{"resourceType":"Observation","meta":{"profile":["$url"]},'
+          '"identifier":[{"value":"a"}],"status":"final",'
+          '"code":{"text":"x"}}',
+        ),
+        [
+          (
+            'Observation',
+            'Observation.identifier: minimum required = 2, but only found 1',
+          ),
+        ],
+      );
+    });
+    test('an extension with no url says so', () async {
+      expect(
+        await errors(
+          '{"resourceType":"Patient","extension":[{"valueString":"x"}]}',
+        ),
+        unorderedEquals([
+          (
+            'Patient.extension[0]',
+            'Extension.url is required in order to identify, use and '
+                'validate the extension',
+          ),
+          (
+            'Patient.extension[0]',
+            'Extension.url: minimum required = 1, but only found 0',
+          ),
+        ]),
+      );
+    });
+    test('inside a partner, on its own line', () async {
+      final r = await engine.validateFhirString(
+        structureToValidate:
+            '{"resourceType":"Patient",\n"birthDate":"2000-01-01",\n'
+            '"_birthDate":{\n"extension":[\n{"valueString":"x"}]}}',
+        resourceCache: cache,
+      );
+      final minimum = (r.toJson()['error'] as List<ValidationDiagnostics>)
+          .firstWhere((d) => d.diagnostics.contains('minimum required'));
+      expect(minimum.path, 'Patient.birthDate.extension[0]');
+      expect(minimum.line, 5);
+    });
+  });
 }

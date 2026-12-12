@@ -787,35 +787,60 @@ class _Walker {
       }
     }
     // HL7's JsonParser.parseChildItem reads a choice by the first of the
-    // definition's types that has a key (`break`): any other type's key is
-    // left unread, an unknown property (checkNotProcessed).
+    // base definition's types that has a key (`break`), once, whatever
+    // profile is then checked: a complex type by its key alone, a
+    // primitive by its key or its `_` partner. Any other key is left
+    // unread, an unknown property (checkNotProcessed), reported with no
+    // profile's url, so each profile layer reports it alike.
     if (_does(InstanceCheck.structure)) {
       for (final m in matched) {
         for (final MapEntry(key: element, value: properties) in m.entries) {
           final tail = _tail(element.path);
           if (!tail.endsWith('[x]')) continue;
           final base = tail.substring(0, tail.length - 3);
+          final basePath =
+              element.node
+                  .getChildByName('base')
+                  ?.getChildByName('path')
+                  ?.primitiveValue ??
+              element.path;
+          final baseTypes =
+              (await definitionsOf(
+                basePath.split('.').first,
+              ))?.elements[basePath]?.types ??
+              element.types;
           int rank(PropertyNode p) {
-            final key = p.key!.value.replaceFirst(RegExp('^_'), '');
-            final code = _choiceType(element, key.substring(base.length));
-            final i = element.types.indexWhere((t) => t.code == code);
-            return i < 0 ? element.types.length : i;
+            final key = p.key!.value;
+            final partner = key.startsWith('_');
+            // By the base's types: a profile narrowing them is checked
+            // later, not parsed by.
+            final suffix = key.substring(
+              partner ? base.length + 1 : base.length,
+            );
+            final i = baseTypes.indexWhere(
+              (t) =>
+                  t.code.isNotEmpty &&
+                  suffix == '${t.code[0].toUpperCase()}${t.code.substring(1)}',
+            );
+            final code = i < 0 ? null : baseTypes[i].code;
+            // A complex type's `_` partner reads nothing.
+            if (i < 0 || (partner && code != null && !_isPrimitive(code))) {
+              return baseTypes.length;
+            }
+            return i;
           }
 
           final first = properties.map(rank).reduce((a, b) => a < b ? a : b);
           final unread = [
             for (final p in properties)
-              if (rank(p) != first) p,
+              if (rank(p) != first || first == baseTypes.length) p,
           ];
           for (final p in unread) {
             properties.remove(p);
-            _parseError(
-              p,
-              'Element not found in StructureDefinition',
-              definitions.url,
-            );
+            _parseError(p, 'Element not found in StructureDefinition', null);
           }
         }
+        m.removeWhere((_, properties) => properties.isEmpty);
       }
     }
     for (var g = 0; g < groups.length; g++) {
@@ -1519,11 +1544,21 @@ class _Walker {
         }
       }
       for (final d in from.missingResults) {
-        to.addMissingResult(
-          moved(d.path, index: index),
-          moved(d.diagnostics, index: index),
-          d.severity,
-        );
+        final path = moved(d.path, index: index);
+        final text = moved(d.diagnostics, index: index);
+        if (!to.missingResults.any(
+          (e) => e.path == path && e.diagnostics == text,
+        )) {
+          to.missingResults.add(
+            ValidationDiagnostics(
+              path,
+              text,
+              d.severity,
+              line: d.line,
+              column: d.column,
+            ),
+          );
+        }
       }
     }
 
@@ -2274,8 +2309,19 @@ class _Walker {
     required bool isModifier,
   }) async {
     final url = _property(node, 'url');
-    // Extension.url min 1: the cardinality check says so.
-    if (url is! String) return null;
+    // HL7's Extension_EXT_Url_NotFound, besides the cardinality check's
+    // minimum: no url, or an empty one (InstanceValidator.validateElement,
+    // `eurl != null`, then `!Utilities.noString(url)`).
+    if ((node.getPropertyNode('url') == null || url == '') &&
+        _does(InstanceCheck.extensions)) {
+      _error(
+        node,
+        'Extension.url is required in order to identify, use and validate '
+        'the extension',
+        null,
+      );
+    }
+    if (url is! String || url.isEmpty) return null;
     _isExtension[node] = true;
     final parent = _extensionOf[owner];
     // A relative url inside a complex extension names one of its slices.
@@ -3293,26 +3339,24 @@ class _Walker {
         if (_isPopulated(p)) populated = true;
       }
       final min = element.min ?? 0;
-      if (count == 0) {
-        if (min > 0) {
-          // HL7's Validation_VAL_Profile_Minimum, "{3}: minimum required =
-          // {7}, but only found {0}", {3} the element's id, reported where
-          // the parent is (InstanceValidator.checkCardinalities passes
-          // stack.getLiteralPath(), the parent's).
-          final id =
-              element.node.getChildByName('id')?.primitiveValue ?? element.path;
-          results.addMissingResult(
-            node.path,
-            withUrlIfExists(
-              '$id: minimum required = $min, but only found 0',
-              definitions.url,
-            ),
-            Severity.error,
-            node: node,
-          );
-        }
-        continue;
+      if (count < min) {
+        // HL7's Validation_VAL_Profile_Minimum, "{3}: minimum required =
+        // {7}, but only found {0}", {3} the element's id, reported where
+        // the parent is (InstanceValidator.checkCardinalities passes
+        // stack.getLiteralPath(), the parent's).
+        final id =
+            element.node.getChildByName('id')?.primitiveValue ?? element.path;
+        results.addMissingResult(
+          node.path,
+          withUrlIfExists(
+            '$id: minimum required = $min, but only found $count',
+            definitions.url,
+          ),
+          Severity.error,
+          node: node,
+        );
       }
+      if (count == 0) continue;
       final max =
           element.max == null || element.max == '*'
               ? null
