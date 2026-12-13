@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:collection/collection.dart';
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
@@ -6,6 +8,7 @@ import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
 import 'package:fhir_validation/src/validation/logical_paths.dart';
+import 'package:fhir_validation/src/validation/special_extensions.dart';
 
 /// The checks one walk of an instance makes.
 enum InstanceCheck {
@@ -2680,13 +2683,15 @@ class _Walker {
     final bare = url.contains('|') ? url.substring(0, url.indexOf('|')) : url;
     final definition =
         _isAbsolute(bare)
-            ? await (_extensionDefinitions[bare] ??= cache
-                .getStructureDefinition(bare))
+            ? await (_extensionDefinitions[bare] ??= _definitionOf(bare))
             : null;
     if (definition == null) {
       // HL7 says nothing of the urls its own build uses
-      // (BuildExtensions.allConsts) or of one it lets through.
-      if (_buildExtensions.contains(bare) || _allowUnknownExtension(url)) {
+      // (BuildExtensions.allConsts), of those it knows with no definition
+      // (SpecialExtensions), or of one it lets through.
+      if (_buildExtensions.contains(bare) ||
+          specialExtensionsWithoutDefinition.contains(bare) ||
+          _allowUnknownExtension(url)) {
         return null;
       } else {
         results.addResult(
@@ -2725,6 +2730,17 @@ class _Walker {
       definitions.url,
     );
     return definitions;
+  }
+
+  /// The definition of the extension at [url]: the one the cache holds,
+  /// else the one HL7's validator builds for it (SpecialExtensions).
+  Future<FhirNode?> _definitionOf(String url) async {
+    final held = await cache.getStructureDefinition(url);
+    if (held != null) return held;
+    final special = specialExtensionDefinitions[url];
+    return special == null
+        ? null
+        : JsonNode.resource(jsonDecode(special) as Map<String, dynamic>);
   }
 
   /// Whether extension [definition] may be used on [container], as HL7's
