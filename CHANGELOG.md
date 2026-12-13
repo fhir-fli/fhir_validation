@@ -1,5 +1,18 @@
 # fhir_validation
 
+## [0.13.22]
+
+- A constraint on the element that holds a resource (`Patient.contained`,
+  `Bundle.entry.resource`) has the resource around it as `%resource`, as
+  HL7 evaluates it; one inside the held resource keeps that resource.
+  Fixes HL7's contained-invariant and bundle-invariant cases (false
+  errors).
+- A profile's children of such an element (`Patient.contained.name`) are
+  checked against the held resource too: their minimums, maximums and
+  constraints (HL7's checkChildByDefinition, after validateContains),
+  except when the profile the type names cannot be found, as HL7 does.
+  Each measured with validator_cli 7.0.10.
+
 ## [0.13.21]
 
 A resource's JSON is read as HL7's validator reads it: leniently, then

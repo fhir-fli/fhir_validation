@@ -2359,6 +2359,24 @@ class _Walker {
         }
       } else if (_isResourceType(type)) {
         await resource(item);
+        // A profile that spells out children of the element holding the
+        // resource (Patient.contained.name) checks them too: HL7's
+        // checkChildByDefinition, after validateContains, calls
+        // validateElement with the parent profile and this element
+        // (forContained), whose children are the profile's (getChildMap).
+        // The JSON was read once, by the resource's own type: what it
+        // found is not reported again, and a child the profile does not
+        // list is no error (measured with validator_cli 7.0.10: min and
+        // max of Patient.contained.name/gender reported, Practitioner's
+        // other elements silent). When the profile the type names cannot
+        // be found, HL7 skips this (getProfileForType gives none):
+        // measured the same way, only "Unknown profile" is reported.
+        if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
+            await _typeProfilesFound(element, type)) {
+          await _withChecks(
+            checks.difference({InstanceCheck.structure}),
+          ).object(item, definitions, idOf(element));
+        }
       } else {
         // An extension is checked against the definition its url names,
         // HL7's checkExtension: "is the content of the extension valid?"
@@ -2464,6 +2482,14 @@ class _Walker {
     }
     await object(item, profile, idOf(first));
     await rootConstraints(item, profile, idOf(first));
+  }
+
+  /// Whether every profile [element]'s [type] names can be found.
+  Future<bool> _typeProfilesFound(ElementNode element, String type) async {
+    for (final profile in _typeProfiles(element, type)) {
+      if (await definitionsAt(profile) == null) return false;
+    }
+    return true;
   }
 
   /// A value whose type names several profiles, checked as HL7 checks it:
