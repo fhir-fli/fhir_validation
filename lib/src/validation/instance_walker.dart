@@ -2683,14 +2683,16 @@ class _Walker {
     final bare = url.contains('|') ? url.substring(0, url.indexOf('|')) : url;
     final definition =
         _isAbsolute(bare)
-            ? await (_extensionDefinitions[bare] ??= _definitionOf(bare))
+            ? await (_extensionDefinitions[url] ??= _definitionOf(bare, url))
             : null;
     if (definition == null) {
       // HL7 says nothing of the urls its own build uses
       // (BuildExtensions.allConsts), of those it knows with no definition
       // (SpecialExtensions), or of one it lets through.
-      if (_buildExtensions.contains(bare) ||
-          specialExtensionsWithoutDefinition.contains(bare) ||
+      // HL7 asks these with the url as written, version and all
+      // (checkExtension's url, not the one it cuts the version from).
+      if (_buildExtensions.contains(url) ||
+          specialExtensionsWithoutDefinition.contains(url) ||
           _allowUnknownExtension(url)) {
         return null;
       } else {
@@ -2732,10 +2734,11 @@ class _Walker {
     return definitions;
   }
 
-  /// The definition of the extension at [url]: the one the cache holds,
-  /// else the one HL7's validator builds for it (SpecialExtensions).
-  Future<FhirNode?> _definitionOf(String url) async {
-    final held = await cache.getStructureDefinition(url);
+  /// The definition of the extension at [url]: the one the cache holds
+  /// for [bare] (the url without its version), else the one HL7's
+  /// validator builds for [url] as written (SpecialExtensions).
+  Future<FhirNode?> _definitionOf(String bare, String url) async {
+    final held = await cache.getStructureDefinition(bare);
     if (held != null) return held;
     final special = specialExtensionDefinitions[url];
     return special == null

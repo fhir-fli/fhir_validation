@@ -14,9 +14,11 @@
   profile the type names cannot be found, as HL7 does. Each measured with
   validator_cli 7.0.10.
 - The extensions HL7's validator knows with no definition loaded
-  (SpecialExtensions: instance-name, instance-description and five more,
-  with HL7's own definitions; three build urls with none) are checked as
-  HL7 checks them, not reported as unknown. Fixes the dsig
+  (SpecialExtensions: instance-name, instance-description and four more,
+  with HL7's own definitions; three urls with none) are checked as HL7
+  checks them, not reported as unknown. Matched by the url as written, as
+  HL7 does: a version makes one unknown, as it now does for HL7's build
+  urls too. Fixes the dsig
   signatures-parameters-example case.
 
 ## [0.13.21]

@@ -32,9 +32,19 @@ void main() {
   }
 
   const sd = 'http://hl7.org/fhir/StructureDefinition';
+  const build = 'http://hl7.org/fhir/build/StructureDefinition';
   const unknown =
       'Patient.meta.extension[1]: The extension $sd/zz-not-real could not '
       'be found so is not allowed here';
+  const versionedName =
+      'Patient.meta.extension[0]: The extension $sd/instance-name|4.5.0 '
+      'could not be found so is not allowed here';
+  const versionedBuild =
+      'Patient.meta.extension[1]: The extension $build/definition|1.0 could '
+      'not be found so is not allowed here';
+  const unknownDefinition =
+      'Patient.extension[0]: The extension $sd/definition could not be found '
+      'so is not allowed here';
   const notHere =
       'Patient.extension[0]: The extension $sd/instance-name v4.5.0 is not '
       'allowed to be used at this point (this element is [Patient]; allowed '
@@ -118,6 +128,43 @@ void main() {
         'active': true,
       }),
       isEmpty,
+    );
+  });
+
+  // HL7 asks its known urls as written: a version makes them unknown
+  // (it also warns that extension urls have no versions, and reports the
+  // url, which this validator does not yet).
+  test('a versioned url is not one of them', () async {
+    final found = await errors({
+      'resourceType': 'Patient',
+      'meta': {
+        'extension': [
+          {'url': '$sd/instance-name|4.5.0', 'valueString': 'x'},
+          {
+            'url':
+                'http://hl7.org/fhir/build/StructureDefinition/'
+                'definition|1.0',
+            'valueString': 'x',
+          },
+        ],
+      },
+      'active': true,
+    });
+    expect(found, [versionedName, versionedBuild]);
+  });
+
+  // The class holds a definition for this url too, but it is not among
+  // the urls it knows, so HL7 never uses it.
+  test('StructureDefinition/definition stays unknown', () async {
+    expect(
+      await errors({
+        'resourceType': 'Patient',
+        'extension': [
+          {'url': '$sd/definition', 'valueString': 'x'},
+        ],
+        'active': true,
+      }),
+      [unknownDefinition],
     );
   });
 }
