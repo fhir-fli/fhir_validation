@@ -1,5 +1,32 @@
 # fhir_validation
 
+## [0.13.24]
+
+- dom-3 is checked as HL7's validator checks it, in code, never by its
+  expression (InstanceValidator.checkInvariant skips dom-3;
+  checkContainedReferences). The references to `#id` a resource makes
+  are collected as it is walked: a Reference's reference; a uri, url,
+  canonical, oid or uuid other than a canonical resource's own url and
+  Bundle.entry.fullUrl; links and images in its narrative. `#` alone
+  refers to the container. Once every contained resource has been
+  validated, each must be referred to from the container, refer to it,
+  or be referred to by one that is. HL7's message, at the contained
+  resource: "The contained resource 'x' is not referenced to from
+  elsewhere in the containing resource nor does it refer to the
+  containing resource (dom-3)"; 'null' for one with no id.
+- `FhirValidationEngine.validateContains` (ContainedPolicy: ignore,
+  checkType, checkValid), HL7's policyForContained. checkValid by
+  default, as HL7's validator. Under ignore or checkType a held resource
+  is read (its parse errors reported) but not validated, so dom-3 is not
+  checked. HL7 also checks the held resource's type under both; this
+  validator does not yet.
+- New dependency: xml, to read narrative for its references.
+- HL7 validator suite (fhir-test-cases 876e36e): contained-resource-bad-id-
+  ignore now agrees (R4 false flags 11 → 10); patient-duplicate-contained
+  and contained-canonical-bad now fail as HL7's do (R5 misses 80 → 78);
+  contained-resource-bad-id gives HL7's message
+  (tool/hl7_test_cases/run-876e36e-0.13.24.tsv).
+
 ## [0.13.23]
 
 - Depends on fhir_r4 ^0.15.3, whose primitives given only by their
