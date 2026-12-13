@@ -8,7 +8,13 @@
   are collected as it is walked: a Reference's reference; a uri, url,
   canonical, oid or uuid other than a canonical resource's own url and
   Bundle.entry.fullUrl; links and images in its narrative. `#` alone
-  refers to the container. Once every contained resource has been
+  refers to the container. A typed reference to a contained resource
+  validates it against each matching target profile in the container's
+  context (checkReference, forLocalReference), so what it refers to
+  counts as referred to from the container; a resource is validated
+  against a definition once (ResourceValidationTracker), the first walk
+  collecting its references. A number for an id is its text; a held
+  resource with no or an unknown type has no id. Once every contained resource has been
   validated, each must be referred to from the container, refer to it,
   or be referred to by one that is. HL7's message, at the contained
   resource: "The contained resource 'x' is not referenced to from
