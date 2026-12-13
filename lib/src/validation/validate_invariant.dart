@@ -128,6 +128,10 @@ Future<ValidationResults> validateInvariants({
               ownDefinition: !element.path.contains('.'),
             );
     for (final constraint in constraints) {
+      // HL7's checkInvariant never evaluates dom-3 ("it takes too long
+      // (and is wrong)") and enforces it in code instead
+      // (checkContainedReferences; instance_walker.dart _orphans).
+      if (constraint.key == 'dom-3') continue;
       final published = constraint.expression;
       if (published != null) {
         // As HL7's validator evaluates it (expression_fixer.dart).

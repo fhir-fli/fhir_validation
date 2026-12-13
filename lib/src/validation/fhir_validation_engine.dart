@@ -14,6 +14,7 @@ class FhirValidationEngine {
     this.model, {
     this.allowExamples = false,
     this.allowComments = false,
+    this.validateContains = ContainedPolicy.checkValid,
   });
 
   /// The version whose rules and definitions this validator applies.
@@ -37,6 +38,13 @@ class FhirValidationEngine {
   /// on. Off by default, as in HL7's validator; HL7's own test runner turns
   /// it on when a test says `"allow-comments": true` (ValidationTests.java).
   final bool allowComments;
+
+  /// How the resources held inside the one validated are checked, as
+  /// HL7's policy advisor answers policyForContained (ContainedPolicy).
+  /// [ContainedPolicy.checkValid] by default, as HL7's validator; HL7's
+  /// own test runner uses what a test's `validateContains` says
+  /// (ValidationTests.java).
+  final ContainedPolicy validateContains;
 
   /// Validate a FHIR resource from a JSON string
   Future<ValidationResults> validateFhirString({
@@ -272,6 +280,7 @@ class FhirValidationEngine {
       structureDefinition: structureDefinition,
       allowExamples: allowExamples,
       allowComments: allowComments,
+      containedPolicy: validateContains,
     );
     return results;
   }

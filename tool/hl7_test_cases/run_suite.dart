@@ -559,11 +559,17 @@ Future<void> main(List<String> argv) async {
           clock.reset();
           // HL7's runner allows examples unless the test says not, and
           // comments when the test says so (ValidationTests.java:
-          // setAllowExamples, setAllowComments).
+          // setAllowExamples, setAllowComments); it checks held resources
+          // as the test's validateContains says (policyForContained).
           final engine = FhirValidationEngine(
             _models[version]!,
             allowExamples: test['examples'] as bool? ?? true,
             allowComments: test['allow-comments'] as bool? ?? false,
+            validateContains: switch (test['validateContains']) {
+              'IGNORE' => ContainedPolicy.ignore,
+              'CHECK_TYPE' => ContainedPolicy.checkType,
+              _ => ContainedPolicy.checkValid,
+            },
           );
           final release = _releaseOf[version]!;
 
