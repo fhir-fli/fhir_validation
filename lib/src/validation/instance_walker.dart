@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:collection/collection.dart';
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
@@ -6,6 +8,7 @@ import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
 import 'package:fhir_validation/src/validation/logical_paths.dart';
+import 'package:fhir_validation/src/validation/special_extensions.dart';
 
 /// The checks one walk of an instance makes.
 enum InstanceCheck {
@@ -451,6 +454,33 @@ class _Walker {
           allowComments: allowComments,
         )
         .._reportsWriting = _reportsWriting
+        .._types.addAll(_types)
+        .._extensionDefinitions.addAll(_extensionDefinitions)
+        .._valueSets.addAll(_valueSets)
+        .._sliceTests = _sliceTests
+        .._engines = _engines
+        .._extensionOf = _extensionOf
+        .._isExtension = _isExtension
+        .._logical = _logical
+        .._parentOf = _parentOf
+        .._elementOf = _elementOf;
+
+  /// This walk with every check, for a held resource checked a second time
+  /// against the parent's definitions: what HL7's parser reports
+  /// (unknown elements, how the JSON is written) went with the first walk
+  /// and is not said again.
+  _Walker _againstParentDefinitions() =>
+      _Walker(
+          model,
+          cache,
+          root,
+          results,
+          checks,
+          allowExamples: allowExamples,
+          allowComments: allowComments,
+          parsedTo: ValidationResults(),
+        )
+        .._reportsWriting = false
         .._types.addAll(_types)
         .._extensionDefinitions.addAll(_extensionDefinitions)
         .._valueSets.addAll(_valueSets)
@@ -2359,6 +2389,28 @@ class _Walker {
         }
       } else if (_isResourceType(type)) {
         await resource(item);
+        // A profile that spells out children of the element holding the
+        // resource (Patient.contained.name) checks them too: HL7's
+        // checkChildByDefinition, after validateContains, calls
+        // validateElement with the parent profile and this element
+        // (forContained), whose children are the profile's (getChildMap).
+        // The JSON was read once, by the resource's own type: what it
+        // found is not reported again, and a child the profile does not
+        // list is no error (measured with validator_cli 7.0.10: min and
+        // max of Patient.contained.name/gender reported, Practitioner's
+        // other elements silent; fixed and pattern values, maxLength and
+        // minValue checked). HL7 runs it when the last profile the type
+        // names is found (checkChildByDefinition leaves p as the last one's
+        // lookup): measured, a missing last profile gives only "Unknown
+        // profile", a missing first one does not stop it.
+        if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
+            await _lastTypeProfileFound(element, type)) {
+          await _againstParentDefinitions().object(
+            item,
+            definitions,
+            idOf(element),
+          );
+        }
       } else {
         // An extension is checked against the definition its url names,
         // HL7's checkExtension: "is the content of the extension valid?"
@@ -2464,6 +2516,13 @@ class _Walker {
     }
     await object(item, profile, idOf(first));
     await rootConstraints(item, profile, idOf(first));
+  }
+
+  /// Whether the last profile [element]'s [type] names can be found, or
+  /// it names none.
+  Future<bool> _lastTypeProfileFound(ElementNode element, String type) async {
+    final profiles = _typeProfiles(element, type);
+    return profiles.isEmpty || await definitionsAt(profiles.last) != null;
   }
 
   /// A value whose type names several profiles, checked as HL7 checks it:
@@ -2624,13 +2683,17 @@ class _Walker {
     final bare = url.contains('|') ? url.substring(0, url.indexOf('|')) : url;
     final definition =
         _isAbsolute(bare)
-            ? await (_extensionDefinitions[bare] ??= cache
-                .getStructureDefinition(bare))
+            ? await (_extensionDefinitions[url] ??= _definitionOf(bare, url))
             : null;
     if (definition == null) {
       // HL7 says nothing of the urls its own build uses
-      // (BuildExtensions.allConsts) or of one it lets through.
-      if (_buildExtensions.contains(bare) || _allowUnknownExtension(url)) {
+      // (BuildExtensions.allConsts), of those it knows with no definition
+      // (SpecialExtensions), or of one it lets through.
+      // HL7 asks these with the url as written, version and all
+      // (checkExtension's url, not the one it cuts the version from).
+      if (_buildExtensions.contains(url) ||
+          specialExtensionsWithoutDefinition.contains(url) ||
+          _allowUnknownExtension(url)) {
         return null;
       } else {
         results.addResult(
@@ -2669,6 +2732,18 @@ class _Walker {
       definitions.url,
     );
     return definitions;
+  }
+
+  /// The definition of the extension at [url]: the one the cache holds
+  /// for [bare] (the url without its version), else the one HL7's
+  /// validator builds for [url] as written (SpecialExtensions).
+  Future<FhirNode?> _definitionOf(String bare, String url) async {
+    final held = await cache.getStructureDefinition(bare);
+    if (held != null) return held;
+    final special = specialExtensionDefinitions[url];
+    return special == null
+        ? null
+        : JsonNode.resource(jsonDecode(special) as Map<String, dynamic>);
   }
 
   /// Whether extension [definition] may be used on [container], as HL7's

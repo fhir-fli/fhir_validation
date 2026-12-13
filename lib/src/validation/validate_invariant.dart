@@ -118,7 +118,15 @@ Future<ValidationResults> validateInvariants({
     // constraints cannot be evaluated, and saying so for each one only
     // repeats that problem.
     if (context == null) continue;
-    final resources = root == null ? null : _resourcesOf(model, root, itemNode);
+    final resources =
+        root == null
+            ? null
+            : _resourcesOf(
+              model,
+              root,
+              itemNode,
+              ownDefinition: !element.path.contains('.'),
+            );
     for (final constraint in constraints) {
       final published = constraint.expression;
       if (published != null) {
@@ -209,7 +217,15 @@ Future<bool> evaluatesTrue({
     elements,
   );
   if (context == null) return false;
-  final resources = root == null ? null : _resourcesOf(model, root, node);
+  final resources =
+      root == null
+          ? null
+          : _resourcesOf(
+            model,
+            root,
+            node,
+            ownDefinition: !element.path.contains('.'),
+          );
   return _evaluateConstraint(
     await (engine ?? engineFor(model, resourceCache)),
     context,
@@ -522,11 +538,22 @@ FhirNode _asResource(ValidationModel<FhirNode> model, Node node) {
 /// validates it with forContained(element) (InstanceValidator), so obs-7,
 /// which compares `component.code` with `%resource.code`, is checked
 /// against the contained Observation, not the resource around it.
+///
+/// A constraint on the element that holds a resource (`Patient.contained`,
+/// `Bundle.entry.resource`) is checked while the walk is still in the
+/// resource around it, so that resource is %resource and the held one is
+/// only %context ([ownDefinition] false). HL7's contained-invariant and
+/// bundle-invariant cases (fhir-test-cases validator suite, both valid)
+/// assert exactly this: cont-1 on Patient.contained wants %resource and
+/// %rootResource Patient, variables-test on Bundle.entry.resource wants
+/// both Bundle, while cont-2 on Patient.contained.name wants %resource
+/// Practitioner.
 ({FhirNode resource, FhirNode rootResource}) _resourcesOf(
   ValidationModel<FhirNode> model,
   ObjectNode root,
-  Node node,
-) {
+  Node node, {
+  bool ownDefinition = true,
+}) {
   Node resource = root;
   Node rootResource = root;
   final path = node.path;
@@ -534,6 +561,7 @@ FhirNode _asResource(ValidationModel<FhirNode> model, Node node) {
     r'\.(contained|resource|outcome|issues)(\[\d+\])?',
   ).allMatches(path)) {
     if (m.end < path.length && path[m.end] != '.') continue;
+    if (m.end == path.length && !ownDefinition) continue;
     final contained = m.group(1) == 'contained';
     final found = _nodeAt(root, path.substring(0, m.end));
     final value = found is PropertyNode ? found.value : found;
