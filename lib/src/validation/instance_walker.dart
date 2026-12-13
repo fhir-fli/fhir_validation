@@ -462,6 +462,33 @@ class _Walker {
         .._parentOf = _parentOf
         .._elementOf = _elementOf;
 
+  /// This walk with every check, for a held resource checked a second time
+  /// against the parent's definitions: what HL7's parser reports
+  /// (unknown elements, how the JSON is written) went with the first walk
+  /// and is not said again.
+  _Walker _againstParentDefinitions() =>
+      _Walker(
+          model,
+          cache,
+          root,
+          results,
+          checks,
+          allowExamples: allowExamples,
+          allowComments: allowComments,
+          parsedTo: ValidationResults(),
+        )
+        .._reportsWriting = false
+        .._types.addAll(_types)
+        .._extensionDefinitions.addAll(_extensionDefinitions)
+        .._valueSets.addAll(_valueSets)
+        .._sliceTests = _sliceTests
+        .._engines = _engines
+        .._extensionOf = _extensionOf
+        .._isExtension = _isExtension
+        .._logical = _logical
+        .._parentOf = _parentOf
+        .._elementOf = _elementOf;
+
   /// HL7's Validation_VAL_Profile_NoSnapshot (Messages.properties,
   /// hapifhir/org.hl7.fhir.core master, read 2026-12-09), where HL7's
   /// InstanceValidator checks a profile has a snapshot before validating
@@ -2368,14 +2395,18 @@ class _Walker {
         // found is not reported again, and a child the profile does not
         // list is no error (measured with validator_cli 7.0.10: min and
         // max of Patient.contained.name/gender reported, Practitioner's
-        // other elements silent). When the profile the type names cannot
-        // be found, HL7 skips this (getProfileForType gives none):
-        // measured the same way, only "Unknown profile" is reported.
+        // other elements silent; fixed and pattern values, maxLength and
+        // minValue checked). HL7 runs it when the last profile the type
+        // names is found (checkChildByDefinition leaves p as the last one's
+        // lookup): measured, a missing last profile gives only "Unknown
+        // profile", a missing first one does not stop it.
         if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
-            await _typeProfilesFound(element, type)) {
-          await _withChecks(
-            checks.difference({InstanceCheck.structure}),
-          ).object(item, definitions, idOf(element));
+            await _lastTypeProfileFound(element, type)) {
+          await _againstParentDefinitions().object(
+            item,
+            definitions,
+            idOf(element),
+          );
         }
       } else {
         // An extension is checked against the definition its url names,
@@ -2484,12 +2515,11 @@ class _Walker {
     await rootConstraints(item, profile, idOf(first));
   }
 
-  /// Whether every profile [element]'s [type] names can be found.
-  Future<bool> _typeProfilesFound(ElementNode element, String type) async {
-    for (final profile in _typeProfiles(element, type)) {
-      if (await definitionsAt(profile) == null) return false;
-    }
-    return true;
+  /// Whether the last profile [element]'s [type] names can be found, or
+  /// it names none.
+  Future<bool> _lastTypeProfileFound(ElementNode element, String type) async {
+    final profiles = _typeProfiles(element, type);
+    return profiles.isEmpty || await definitionsAt(profiles.last) != null;
   }
 
   /// A value whose type names several profiles, checked as HL7 checks it:

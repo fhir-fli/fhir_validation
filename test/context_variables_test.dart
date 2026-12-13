@@ -14,6 +14,10 @@ import 'package:test/test.dart';
 /// it, while one on an element inside the held resource has that resource
 /// as %resource.
 void main() {
+  const suite = 'http://hl7.org//fhir/test/StructureDefinition';
+  const minimum =
+      'Patient.contained[0]: Patient.contained.name: minimum required = 1, '
+      'but only found 0 (from $suite/contained-cardinality|1.0.0)';
   final cache = CanonicalResourceCache();
   for (final f in Directory('test/fixtures/r4b').listSync().whereType<File>()) {
     cache.see(
@@ -37,7 +41,7 @@ void main() {
   ) => {
     'resourceType': 'StructureDefinition',
     'id': id,
-    'url': 'http://hl7.org//fhir/test/StructureDefinition/$id',
+    'url': '$suite/$id',
     'version': '1.0.0',
     'name': id,
     'status': 'draft',
@@ -137,7 +141,52 @@ void main() {
     },
   ]);
 
+  // Value rules the profile sets on those children, and a type naming two
+  // profiles of which only the last is found, each measured with
+  // validator_cli 7.0.10 (-version 4.0.1).
+  final valueRules = profile('contained-values', 'Patient', [
+    {
+      'id': 'Patient.contained',
+      'path': 'Patient.contained',
+      'type': [
+        {'code': 'Practitioner'},
+      ],
+    },
+    {
+      'id': 'Patient.contained.implicitRules',
+      'path': 'Patient.contained.implicitRules',
+      'maxLength': 3,
+    },
+    {
+      'id': 'Patient.contained.active',
+      'path': 'Patient.contained.active',
+      'fixedBoolean': true,
+    },
+  ]);
+  final lastFound = profile('contained-last-found', 'Patient', [
+    {
+      'id': 'Patient.contained',
+      'path': 'Patient.contained',
+      'type': [
+        {
+          'code': 'Practitioner',
+          'profile': [
+            'http://example.org/StructureDefinition/missing',
+            'http://hl7.org/fhir/StructureDefinition/Practitioner',
+          ],
+        },
+      ],
+    },
+    {
+      'id': 'Patient.contained.name',
+      'path': 'Patient.contained.name',
+      'min': 1,
+    },
+  ]);
+
   for (final p in [
+    valueRules,
+    lastFound,
     cardinality,
     unknownTypeProfile,
     containedProfile('contained-invariant-profile', 'Practitioner'),
@@ -177,7 +226,7 @@ void main() {
   Map<String, dynamic> patient(String profileId, String containedType) => {
     'resourceType': 'Patient',
     'meta': {
-      'profile': ['http://hl7.org//fhir/test/StructureDefinition/$profileId'],
+      'profile': ['$suite/$profileId'],
     },
     'contained': [
       {
@@ -210,11 +259,16 @@ void main() {
     ]);
   });
 
+  // A guard, not a test of the change: the outer %resource must not
+  // silence a real failure. HL7 (measured) reports cont-1 once, at
+  // Patient.contained[0].
   test('cont-1 still fails for a contained resource of another type', () async {
-    expect(
-      await errors(patient('contained-invariant-profile', 'Organization')),
-      contains(contains('(cont-1)')),
+    final found = await errors(
+      patient('contained-invariant-profile', 'Organization'),
     );
+    expect(found.where((e) => e.contains('(cont-1)')), [
+      startsWith('Patient.contained[0]: '),
+    ]);
   });
 
   test('a constraint on Bundle.entry.resource has the Bundle as %resource '
@@ -225,8 +279,7 @@ void main() {
         'resourceType': 'Bundle',
         'meta': {
           'profile': [
-            'http://hl7.org//fhir/test/StructureDefinition/'
-                'bundle-invariant-profile',
+            '$suite/bundle-invariant-profile',
           ],
         },
         'type': 'collection',
@@ -251,8 +304,7 @@ void main() {
         'resourceType': 'Patient',
         'meta': {
           'profile': [
-            'http://hl7.org//fhir/test/StructureDefinition/'
-                'contained-cardinality',
+            '$suite/contained-cardinality',
           ],
         },
         'contained': [
@@ -272,9 +324,7 @@ void main() {
       // found 1", at Patient.contained[0]).
       [
         startsWith('Patient.contained[0].gender: Too many elements'),
-        'Patient.contained[0]: Patient.contained.name: minimum required = 1, '
-            'but only found 0 (from http://hl7.org//fhir/test/'
-            'StructureDefinition/contained-cardinality|1.0.0)',
+        minimum,
       ],
     );
   });
@@ -284,7 +334,7 @@ void main() {
       'resourceType': 'Patient',
       'meta': {
         'profile': [
-          'http://hl7.org//fhir/test/StructureDefinition/contained-unknown',
+          '$suite/contained-unknown',
         ],
       },
       'contained': [
@@ -298,5 +348,51 @@ void main() {
     // profile ... not found for contained resource", "Unknown profile");
     // this validator does not yet.
     expect(found, isNot(contains(contains('minimum required'))));
+  });
+  Map<String, dynamic> holding(String profileId, Map<String, dynamic> held) => {
+    'resourceType': 'Patient',
+    'meta': {
+      'profile': ['$suite/$profileId'],
+    },
+    'contained': [
+      {'resourceType': 'Practitioner', 'id': 'p1', ...held},
+    ],
+    'generalPractitioner': [
+      {'reference': '#p1'},
+    ],
+  };
+
+  const tooLong =
+      'Patient.contained[0].implicitRules: value is longer than permitted '
+      'maximum length of 3';
+  const fixed =
+      "Patient.contained[0].active: Value is 'false' but is fixed to 'true' "
+      'in the profile $suite/contained-values|1.0.0#Patient.contained.active';
+  test(
+    'fixed values and maxLength of children the profile spells out',
+    () async {
+      expect(
+        await errors(
+          holding('contained-values', {
+            'implicitRules': 'http://x',
+            'active': false,
+          }),
+        ),
+        [
+          tooLong,
+          fixed,
+        ],
+      );
+    },
+  );
+
+  test('a type naming two profiles: checked when the last is found', () async {
+    expect(
+      await errors(holding('contained-last-found', {'gender': 'male'})),
+      contains(
+        'Patient.contained[0]: Patient.contained.name: minimum required = 1, '
+        'but only found 0 (from $suite/contained-last-found|1.0.0)',
+      ),
+    );
   });
 }

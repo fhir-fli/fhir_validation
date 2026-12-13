@@ -8,10 +8,11 @@
   Fixes HL7's contained-invariant and bundle-invariant cases (false
   errors).
 - A profile's children of such an element (`Patient.contained.name`) are
-  checked against the held resource too: their minimums, maximums and
-  constraints (HL7's checkChildByDefinition, after validateContains),
-  except when the profile the type names cannot be found, as HL7 does.
-  Each measured with validator_cli 7.0.10.
+  checked against the held resource too: their minimums, maximums,
+  constraints, fixed and pattern values, maxLength and minValue (HL7's
+  checkChildByDefinition, after validateContains), except when the last
+  profile the type names cannot be found, as HL7 does. Each measured with
+  validator_cli 7.0.10.
 
 ## [0.13.21]
 
