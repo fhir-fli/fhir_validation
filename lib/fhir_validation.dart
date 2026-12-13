@@ -24,6 +24,7 @@ export 'package:fhir_path/fhir_path.dart'
 export 'src/utils/definitions.dart';
 export 'src/utils/for_primitives.dart';
 export 'src/utils/json_to_ast.dart';
+export 'src/validation/contained_policy.dart';
 export 'src/validation/fhir_validation_engine.dart';
 export 'src/validation/instance_walker.dart';
 export 'src/validation/slicing.dart';

@@ -21,6 +21,8 @@ dependencies:
   fhir_node: ^0.6.3
   fhir_path: ^0.15.12
   http: ^1.6.0
+  # Narrative, read for the references it makes (internal_references.dart).
+  xml: '>=6.6.1 <8.0.0'
 
 dev_dependencies:
   # A real model for the invariant tests: evaluating a constraint needs a

@@ -7,6 +7,7 @@ import 'package:fhir_path/fhir_path.dart'
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
+import 'package:fhir_validation/src/validation/internal_references.dart';
 import 'package:fhir_validation/src/validation/logical_paths.dart';
 import 'package:fhir_validation/src/validation/special_extensions.dart';
 
@@ -186,6 +187,7 @@ Future<void> walkResource({
   FhirNode? structureDefinition,
   bool allowExamples = false,
   bool allowComments = false,
+  ContainedPolicy containedPolicy = ContainedPolicy.checkValid,
 }) => _Walker(
   model,
   resourceCache,
@@ -194,6 +196,7 @@ Future<void> walkResource({
   checks,
   allowExamples: allowExamples,
   allowComments: allowComments,
+  containedPolicy: containedPolicy,
 ).resource(node, structureDefinition: structureDefinition, root: true);
 
 class _Walker {
@@ -205,6 +208,7 @@ class _Walker {
     this.checks, {
     this.allowExamples = false,
     this.allowComments = false,
+    this.containedPolicy = ContainedPolicy.checkValid,
     ValidationResults? parsedTo,
   }) : _parsedTo = parsedTo;
 
@@ -221,6 +225,20 @@ class _Walker {
 
   /// HL7's allowComments setting (FhirValidationEngine.allowComments).
   final bool allowComments;
+
+  /// How a resource held inside another is checked
+  /// (FhirValidationEngine.validateContains).
+  final ContainedPolicy containedPolicy;
+
+  /// The references to `#id` each resource makes, collected as it is
+  /// walked: HL7's internal references (ValidationContext
+  /// .INTERNAL_REFERENCES_NAME), set up for a resource when it is
+  /// validated, which then tell whether each resource it contains is
+  /// referred to (dom-3, [_orphans]).
+  Expando<Set<String>> _internalRefs = Expando('internal references');
+
+  /// The set the references found now go into: the resource being walked.
+  Set<String>? _refsInto;
 
   /// Whether this walk reports how the JSON is written (comments, commas,
   /// quotes: [_writtenObject]). HL7's parser reports that once, as it
@@ -280,6 +298,7 @@ class _Walker {
             const {InstanceCheck.structure},
             allowExamples: allowExamples,
             allowComments: allowComments,
+            containedPolicy: containedPolicy,
             parsedTo: results,
           )
           .._types.addAll(_types)
@@ -452,6 +471,7 @@ class _Walker {
           results,
           other,
           allowComments: allowComments,
+          containedPolicy: containedPolicy,
         )
         .._reportsWriting = _reportsWriting
         .._types.addAll(_types)
@@ -463,7 +483,9 @@ class _Walker {
         .._isExtension = _isExtension
         .._logical = _logical
         .._parentOf = _parentOf
-        .._elementOf = _elementOf;
+        .._elementOf = _elementOf
+        .._internalRefs = _internalRefs
+        .._refsInto = _refsInto;
 
   /// This walk with every check, for a held resource checked a second time
   /// against the parent's definitions: what HL7's parser reports
@@ -478,6 +500,7 @@ class _Walker {
           checks,
           allowExamples: allowExamples,
           allowComments: allowComments,
+          containedPolicy: containedPolicy,
           parsedTo: ValidationResults(),
         )
         .._reportsWriting = false
@@ -490,7 +513,8 @@ class _Walker {
         .._isExtension = _isExtension
         .._logical = _logical
         .._parentOf = _parentOf
-        .._elementOf = _elementOf;
+        .._elementOf = _elementOf
+        .._internalRefs = _internalRefs;
 
   /// HL7's Validation_VAL_Profile_NoSnapshot (Messages.properties,
   /// hapifhir/org.hl7.fhir.core master, read 2026-12-09), where HL7's
@@ -534,6 +558,7 @@ class _Walker {
     ObjectNode node, {
     FhirNode? structureDefinition,
     bool root = false,
+    bool parseOnly = false,
   }) async {
     if (_skip.contains(node)) return;
     // HL7's JsonParser.parse reads resourceDefinition, before resourceType,
@@ -604,6 +629,12 @@ class _Walker {
       }
     }
 
+    if (parseOnly) {
+      // A held resource the policy does not have checked
+      // (ContainedPolicy): HL7's parser still reads it.
+      await parsed();
+      return;
+    }
     if (structureDefinition != null &&
         readAs == 'Bundle' &&
         !_typeMatches('Bundle', structureDefinition)) {
@@ -667,13 +698,181 @@ class _Walker {
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
     // checked
-    if (definitions.hasSnapshot) {
-      await object(node, definitions, readAs, isResource: true);
-      await rootConstraints(node, definitions, readAs);
-    } else {
-      _noSnapshot(node, definitions.url);
+    // HL7's ValidationContext sets up the resource's internal references
+    // as it validates it; what it refers to is collected into them.
+    final outer = _refsInto;
+    _refsInto = _internalRefs[node] ??= <String>{};
+    try {
+      if (definitions.hasSnapshot) {
+        await object(node, definitions, readAs, isResource: true);
+        await rootConstraints(node, definitions, readAs);
+      } else {
+        _noSnapshot(node, definitions.url);
+      }
+      await _declaredProfiles(node, definitions);
+    } finally {
+      _refsInto = outer;
     }
-    await _declaredProfiles(node, definitions);
+    if (_does(InstanceCheck.invariants)) _orphans(node);
+  }
+
+  /// dom-3, as HL7 enforces it in code in place of its expression
+  /// (InstanceValidator.checkContainedReferences, after validateResource's
+  /// start; checkInvariant never evaluates dom-3, "it takes too long (and
+  /// is wrong)"): once every resource [node] contains has been validated
+  /// (has its internal references), each must be referred to from [node],
+  /// refer to [node] (`#`), or be referred to by one that is
+  /// (isReferencedFromBase). A contained resource not validated (the
+  /// policy ignores it) leaves them all unchecked.
+  void _orphans(ObjectNode node) {
+    final base = _internalRefs[node];
+    final contained = node.getPropertyNode('contained');
+    if (base == null || contained is! ArrayNode) return;
+    final list = contained.children.whereType<ObjectNode>().toList();
+    if (list.isEmpty || list.any((c) => _internalRefs[c] == null)) return;
+    for (final c in list) {
+      if (!_referredTo(c, base, list, const [])) {
+        // CONTAINED_ORPHAN_DOM3, with getIdBase: `null` when it has none.
+        results.addResult(
+          c,
+          "The contained resource '${_idOf(c)}' is not referenced to from "
+          'elsewhere in the containing resource nor does it refer to the '
+          'containing resource (dom-3)',
+          Severity.error,
+        );
+      }
+    }
+  }
+
+  String? _idOf(ObjectNode resource) => switch (_property(resource, 'id')) {
+    final String id => id,
+    _ => null,
+  };
+
+  /// HL7's isReferencedFromBase.
+  bool _referredTo(
+    ObjectNode contained,
+    Set<String> base,
+    List<ObjectNode> list,
+    List<ObjectNode> ignore,
+  ) {
+    final id = _idOf(contained);
+    if (base.contains(id)) return true;
+    if (_internalRefs[contained]!.contains('')) return true;
+    for (final c in list) {
+      if (c != contained && !ignore.contains(c)) {
+        final refs = _internalRefs[c];
+        if (refs != null &&
+            refs.contains(id) &&
+            _referredTo(c, base, list, [...ignore, c])) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Notes the `#id` reference [value] makes, if any, in the resource
+  /// being walked, as HL7 does while it checks one: a Reference's
+  /// reference (checkReference); a uri, url, canonical, oid or uuid
+  /// (validateReference from checkPrimitive), not a canonical resource's
+  /// own url (isCanonicalURLElement) nor Bundle.entry.fullUrl; the links
+  /// and images of a narrative (checkXhtml). `#` alone refers to the
+  /// resource that contains this one: it is noted as "".
+  Future<void> _noteReference(
+    ElementNode element,
+    String type,
+    Object? value,
+  ) async {
+    final into = _refsInto;
+    if (into == null || value is! String) return;
+    final basePath =
+        element.node
+            .getChildByName('base')
+            ?.getChildByName('path')
+            ?.primitiveValue ??
+        element.path;
+    if (type == 'xhtml') {
+      into.addAll(narrativeReferences(value));
+    } else if (!value.startsWith('#')) {
+      return;
+    } else if (basePath == 'Reference.reference') {
+      into.add(value.substring(1));
+    } else if (const {
+          'uri',
+          'url',
+          'canonical',
+          'oid',
+          'uuid',
+        }.contains(_fhirTypeOf(element, type)) &&
+        element.path != 'Bundle.entry.fullUrl' &&
+        !await _isDefiningUrl(basePath)) {
+      into.add(value.substring(1));
+    }
+  }
+
+  /// HL7's isCanonicalURLElement, by the element's base path: `url` of
+  /// CanonicalResource, MetadataResource or a canonical resource.
+  Future<bool> _isDefiningUrl(String basePath) async {
+    final p = basePath.split('.');
+    if (p.length != 2 || p[1] != 'url') return false;
+    return p[0] == 'CanonicalResource' ||
+        p[0] == 'MetadataResource' ||
+        await _isCanonicalResource(p[0]);
+  }
+
+  final Map<String, Future<bool>> _canonicalResources = {};
+
+  /// HL7's ContextUtilities.isCanonicalResource: before R5, the version's
+  /// list of canonical resources or the type's definition; from R5, the
+  /// type's definition (a CanonicalResource, or one implementing it
+  /// through structuredefinition-implements), the list when there is
+  /// none.
+  Future<bool> _isCanonicalResource(String type) =>
+      _canonicalResources[type] ??= () async {
+        final version = model?.fhirVersion ?? '';
+        final names =
+            canonicalResourceNames[version.length >= 3
+                ? version.substring(0, 3)
+                : version] ??
+            const <String>{};
+        final sd = await cache.getStructureDefinition(typeCodeCanonical(type));
+        final r5Plus = (int.tryParse(version.split('.').first) ?? 0) >= 5;
+        if (sd == null || !r5Plus) {
+          return names.contains(type) || await _implementsCanonical(sd, {});
+        }
+        return _implementsCanonical(sd, {});
+      }();
+
+  Future<bool> _implementsCanonical(FhirNode? sd, Set<String?> visited) async {
+    var current = sd;
+    while (current != null && visited.add(structureDefinitionUrl(current))) {
+      if (current.getChildByName('type')?.primitiveValue ==
+          'CanonicalResource') {
+        return true;
+      }
+      for (final ext in current.getChildrenByName('extension')) {
+        if (ext.getChildByName('url')?.primitiveValue !=
+            resourceImplementsExtension) {
+          continue;
+        }
+        final implemented = ext.getChildByName('value')?.primitiveValue;
+        if (implemented ==
+            'http://hl7.org/fhir/StructureDefinition/CanonicalResource') {
+          return true;
+        }
+        if (implemented != null &&
+            await _implementsCanonical(
+              await cache.getStructureDefinition(implemented),
+              visited,
+            )) {
+          return true;
+        }
+      }
+      final base = current.getChildByName('baseDefinition')?.primitiveValue;
+      current = base == null ? null : await cache.getStructureDefinition(base);
+    }
+    return false;
   }
 
   /// HL7's InstanceValidator.typeMatchesDefn: whether a resource of type
@@ -1730,6 +1929,7 @@ class _Walker {
             structure ? await _asJsonTypeOf(element, type, item) : item.value,
         hasPartner: hasPartner(index),
       );
+      await _noteReference(element, type, item.value);
     }
     // fixed[x] and pattern[x] on each value, with the id and extensions its
     // partner carries; a value given by its partner alone is still there.
@@ -1800,6 +2000,7 @@ class _Walker {
             checks,
             allowExamples: allowExamples,
             allowComments: allowComments,
+            containedPolicy: containedPolicy,
             parsedTo: parsed,
           )
           .._reportsWriting = _reportsWriting
@@ -1813,6 +2014,8 @@ class _Walker {
           .._logical = _logical
           .._parentOf = _parentOf
           .._elementOf = _elementOf
+          .._internalRefs = _internalRefs
+          .._refsInto = _refsInto
           .._skip.addAll(_skip);
     await walk(walker);
     final at = RegExp('${RegExp.escape(partnerPath)}(\\[\\d+\\])?(?![\\w\\[])');
@@ -2388,7 +2591,12 @@ class _Walker {
           }
         }
       } else if (_isResourceType(type)) {
-        await resource(item);
+        // HL7's validateContains asks the policy first: ignored, or only
+        // its type checked, the resource is not validated.
+        await resource(
+          item,
+          parseOnly: containedPolicy != ContainedPolicy.checkValid,
+        );
         // A profile that spells out children of the element holding the
         // resource (Patient.contained.name) checks them too: HL7's
         // checkChildByDefinition, after validateContains, calls
@@ -2405,11 +2613,11 @@ class _Walker {
         // profile", a missing first one does not stop it.
         if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
             await _lastTypeProfileFound(element, type)) {
-          await _againstParentDefinitions().object(
-            item,
-            definitions,
-            idOf(element),
-          );
+          // HL7 walks it in a context for the held resource (forContained,
+          // forEntry), whose internal references are the resource's.
+          await (_againstParentDefinitions()
+                .._refsInto = _internalRefs[item] ??= <String>{})
+              .object(item, definitions, idOf(element));
         }
       } else {
         // An extension is checked against the definition its url names,
@@ -2550,14 +2758,23 @@ class _Walker {
       }
       final scratch = ValidationResults();
       final walker =
-          _Walker(model, cache, root, scratch, checks)
+          _Walker(
+              model,
+              cache,
+              root,
+              scratch,
+              checks,
+              containedPolicy: containedPolicy,
+            )
             .._reportsWriting = false
             .._types.addAll(_types)
             .._sliceTests = _sliceTests
             .._engines = _engines
             .._logical = _logical
             .._parentOf = _parentOf
-            .._elementOf = _elementOf;
+            .._elementOf = _elementOf
+            .._internalRefs = _internalRefs
+            .._refsInto = _refsInto;
       await walker.object(item, definitions, idOf(first));
       await walker.rootConstraints(item, definitions, idOf(first));
       (scratch.hasErrors ? bad : good)[profile] = scratch;
@@ -3533,7 +3750,14 @@ class _Walker {
     if (definitions == null || first == null) return false;
     final scratch = ValidationResults();
     final walker =
-        _Walker(model, cache, root, scratch, checks)
+        _Walker(
+            model,
+            cache,
+            root,
+            scratch,
+            checks,
+            containedPolicy: containedPolicy,
+          )
           .._reportsWriting = false
           .._types.addAll(_types)
           .._sliceTests = _sliceTests
