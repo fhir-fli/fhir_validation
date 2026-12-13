@@ -1,5 +1,15 @@
 # fhir_validation
 
+## [0.13.23]
+
+- Depends on fhir_r4 ^0.15.3, whose primitives given only by their
+  `_name` part (extensions, no value) are values (PrimitiveType.isEmpty,
+  as HL7's model). ext-1 now holds for an extension whose value is only
+  extensions: HL7's valueset-parameter-extension-name-no-value case (a
+  false error). In the suite run, us-docref.json loses two errors HL7
+  does not report (att-1, us-core-6) and now has none, while HL7 reports
+  two ("No code provided"); run-876e36e-0.13.23.tsv lists both.
+
 ## [0.13.22]
 
 - A constraint on the element that holds a resource (`Patient.contained`,

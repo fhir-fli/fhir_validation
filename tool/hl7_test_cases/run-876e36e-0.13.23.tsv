@@ -170,7 +170,7 @@ version	suite	name	step	status	hl7_valid	our_valid	hl7_errors	our_errors	hl7_err
 3.0	fmt	med-dispense-json-good	base	not run: FHIR 3.0 (no model)
 3.0	fmt	json-empty-primitive-array-r3	base	not run: FHIR 3.0 (no model)
 4.0	fmt	japanese-utf8-ok	base	not run: format xml
-4.0	fmt	us-docref.json	base	run	false	false	2	2	0	0		[8] No code provided, and a code is required from the value set || [40] No code provided, and a code is required from the value set	[39] DocumentReference.content[0].attachment: Invariant violation: If the Attachment has data, it SHALL have a contentType (att-1) (from http://hl7.org/fhir/StructureDefinition/Attachment|4.0.1) || [39] DocumentReference.content[0].attachment: Invariant violation: DocumentReference.content.attachment.url or DocumentReference.content.attachment.data or both SHALL be present. (us-core-6) (from http://hl7.org/fhir/us/core/StructureDefinition/us-core-documentreference|3.1.0)
+4.0	fmt	us-docref.json	base	run	false	true	2	0	0	0		[8] No code provided, and a code is required from the value set || [40] No code provided, and a code is required from the value set	
 4.0	fmt	xml-fail	base	not run: format xml
 4.0	fmt	xml-bad-entities	base	not run: format xml
 4.0	fmt	xml-bad-entities-json	base	run	false	true	1	0	0	0		[6] Invalid entity in the XHTML ('&reg;')	
@@ -307,7 +307,7 @@ version	suite	name	step	status	hl7_valid	our_valid	hl7_errors	our_errors	hl7_err
 4.0	general	valueset-expansion-parameter-no-name	base	run	false	false	1	1	1	0		[8] ValueSet.expansion.parameter.name: minimum required = 1, but only found 0 (from http://hl7.org/fhir/StructureDefinition/ValueSet|4.0.1)	[8] ValueSet.expansion.parameter[0]: ValueSet.expansion.parameter.name: minimum required = 1, but only found 0 (from http://hl7.org/fhir/StructureDefinition/ValueSet|4.0.1)
 4.0	general	valueset-expansion-parameter-empty	base	run	false	false	3	3	3	0		[8] Object must have some content || [8] Constraint failed: ele-1: 'All FHIR elements must have a @value or children' (defined in http://hl7.org/fhir/StructureDefinition/Element) || [8] ValueSet.expansion.parameter.name: minimum required = 1, but only found 0 (from http://hl7.org/fhir/StructureDefinition/ValueSet|4.0.1)	[8] ValueSet.expansion.parameter[0]: Object must have some content (from http://hl7.org/fhir/StructureDefinition/ValueSet|4.0.1) || [8] ValueSet.expansion.parameter[0]: Invariant violation: All FHIR elements must have a @value or children (ele-1) (from http://hl7.org/fhir/StructureDefinition/ValueSet|4.0.1) || [8] ValueSet.expansion.parameter[0]: ValueSet.expansion.parameter.name: minimum required = 1, but only found 0 (from http://hl7.org/fhir/StructureDefinition/ValueSet|4.0.1)
 4.0	general	valueset-expansion-parameter-name-ok	base	run	true	true	0	0	0	0			
-4.0	general	valueset-parameter-extension-name-no-value	base	run	true	false	0	1	0	0			[7] ValueSet.extension[0].extension[0]: Invariant violation: Must have either extensions or value[x], not both (ext-1) (from http://hl7.org/fhir/StructureDefinition/Extension|4.0.1)
+4.0	general	valueset-parameter-extension-name-no-value	base	run	true	true	0	0	0	0			
 4.0	general	ws-json	base	run	true	true	0	0	0	0			
 4.0	general	ws-xml	base	not run: format xml
 4.0	general	issue-2771-red-description	base	run	true	true	0	0	0	0			
