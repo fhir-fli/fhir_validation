@@ -1,5 +1,28 @@
 # fhir_validation
 
+## [0.13.26]
+
+- A resource element narrowed to several resource types (a profile's
+  `Bundle.entry.resource` typed Practitioner | PractitionerRole) is read
+  as the resource it holds, as HL7's checkChildByDefinition reads it
+  (InstanceValidator 7.0.2), not as an unknown type.
+- A held resource (contained, a Bundle entry's, an outcome, a
+  parameter's) is checked as HL7's validateContains checks it: a type
+  none of the element's types allows ("The type 'X' is not valid - no
+  resources allowed here"), a type a single type is not, the profile an
+  allowed type names (one, or each of several, with HL7's no-match and
+  several-matches messages), and a type's profile that cannot be found.
+  HL7's names for where a resource is held (entry, contained, outcome,
+  issues, parameter) are used in its messages.
+- Requires fhir_path 0.15.14, whose `value` on a primitive is its text,
+  as in HL7's element model; a slice picked by a primitive pattern
+  (`where(value = '…')`) now matches.
+- HL7 validator suite (fhir-test-cases 876e36e), against 0.13.25: R4
+  agrees 513 → 517, missed 174 → 171, false flags 9 → 8.
+  type-slicing-multiple now agrees; parameters-profiled-resource-invalid,
+  res-inv-example-good and res-inv-example-bad now report HL7's errors.
+  R4B and R5 unchanged.
+
 ## [0.13.25]
 
 - Requires fhir_path 0.15.13, whose `resolve()` of a `#id` reference
