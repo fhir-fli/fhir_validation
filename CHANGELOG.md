@@ -39,17 +39,18 @@
   HL7's one error, not 9. no.gastronet and no.gastronet.message-limit
   move from agree to missed. Our 26 errors there are gone: 22 came from
   the snapshot ids, and of our 4 slice errors HL7 also reports 2
-  (Colonoscopy, DiagnosticReport). Of HL7's 27 errors there, 18 are
-  from its terminology server (unknown Norwegian SNOMED codes and a
-  wrong display, in the Procedure and the Observations), and 4 are
-  profile matches it could not find. With no terminology server,
+  (Colonoscopy, DiagnosticReport). Of HL7's 27 errors on no.gastronet,
+  18 come from its terminology server (8 unknown Norwegian SNOMED codes,
+  a wrong display, 9 value sets it calls not valid), 3 are codings not
+  in the value set they are bound to, 4 are profile matches it could not
+  find, and 2 are those slices. With no terminology server,
   validator_cli 7.0.2 reports 4 errors, none of which we report: in the
   Procedure, a NullFlavor code system version it cannot find, and
   NullFlavor#NA not in a required value set; the Colonoscopy slice not
   found; and one error for the two MedicationStatements in a slice that
-  allows none. Our check
-  of those two against the slice's profile fails on their SNOMED codes,
-  judged against its value set locally (a debug print of the check).
+  allows none. Our check of those two against the slice's profile
+  fails on their SNOMED codes, judged against its value set locally (a
+  debug print of the check).
   No other row changes. R4B and R5 unchanged.
 
 ## [0.13.26]
