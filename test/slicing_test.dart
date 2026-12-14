@@ -1090,6 +1090,20 @@ void main() {
       );
       expect(errors(r), isEmpty);
     });
+    test('and still checked as that type', () async {
+      final r = await validate(
+        bundle([
+          {'resourceType': 'Patient'},
+          {'resourceType': 'Practitioner', 'nonsense': 1},
+        ]),
+      );
+      expect(
+        errors(r),
+        contains(
+          contains('Bundle.entry[1].resource.nonsense: Element not found'),
+        ),
+      );
+    });
   });
 
   group('a resource held where a profile names its types', () {
@@ -1100,6 +1114,11 @@ void main() {
     const two = 'http://example.org/StructureDefinition/entry-two';
     const profiled = 'http://example.org/StructureDefinition/entry-profiled';
     const practA = 'http://example.org/StructureDefinition/practitioner-a';
+    const practB = 'http://example.org/StructureDefinition/practitioner-b';
+    const either = 'http://example.org/StructureDefinition/entry-either';
+    const missing = 'http://example.org/StructureDefinition/missing';
+    const lost = 'http://example.org/StructureDefinition/entry-lost';
+    const outcome = 'http://example.org/StructureDefinition/outcome-lost';
     Map<String, dynamic> narrowing(String url, List<Object> types) => {
       'resourceType': 'StructureDefinition',
       'url': url,
@@ -1135,6 +1154,56 @@ void main() {
         },
         {'code': 'PractitionerRole'},
       ]),
+      narrowing(either, [
+        {
+          'code': 'Resource',
+          'profile': [practA, practB],
+        },
+      ]),
+      narrowing(lost, [
+        {
+          'code': 'Practitioner',
+          'profile': [missing],
+        },
+      ]),
+      {
+        ...narrowing(outcome, []),
+        'differential': {
+          'element': [
+            {
+              'id': 'Bundle.entry.response.outcome',
+              'path': 'Bundle.entry.response.outcome',
+              'type': [
+                {
+                  'code': 'OperationOutcome',
+                  'profile': [missing],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        'resourceType': 'StructureDefinition',
+        'url': practB,
+        'name': 'PractitionerB',
+        'status': 'draft',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Practitioner',
+        'baseDefinition':
+            'http://hl7.org/fhir/StructureDefinition/Practitioner',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {
+              'id': 'Practitioner.active',
+              'path': 'Practitioner.active',
+              'min': 1,
+            },
+          ],
+        },
+      },
       {
         'resourceType': 'StructureDefinition',
         'url': practA,
@@ -1218,6 +1287,111 @@ void main() {
           ),
         ),
         isEmpty,
+      );
+    });
+
+    // Each against validator_cli 7.0.2, all severities but warnings.
+    List<String> told(ValidationResults r) => [
+      ...errors(r),
+      ...issues(r, 'information'),
+    ];
+    const gender =
+        'Practitioner.gender: minimum required = 1, but only found 0 '
+        '(from $practA)';
+    const active =
+        'Practitioner.active: minimum required = 1, but only found 0 '
+        '(from $practB)';
+    String marked(String message, String url, String name) =>
+        '$at: $message (validating against $url [$name])';
+
+    test('one of several profiles, when none holds', () async {
+      final r = await validate(
+        holding(either, {'resourceType': 'Practitioner'}),
+      );
+      const none =
+          '$at: The entry resource did not match any of the allowed '
+          'profiles (Type Resource: $practA, $practB)';
+      const noMatch =
+          '$at: Unable to find a match for the specified profile among '
+          'choices: $practA, $practB';
+      String because(String url, String message) =>
+          '$at: The entry resource did not match the profile $url '
+          'because: $message';
+      expect(
+        told(r),
+        unorderedEquals([
+          none,
+          noMatch,
+          marked(gender, practA, 'PractitionerA'),
+          marked(active, practB, 'PractitionerB'),
+          because(practA, gender),
+          because(practB, active),
+        ]),
+      );
+    });
+    test('one of several profiles, when both hold', () async {
+      final r = await validate(
+        holding(either, {
+          'resourceType': 'Practitioner',
+          'active': true,
+          'gender': 'male',
+        }),
+      );
+      const both =
+          '$at: The entry resource matched more than one of the allowed '
+          'profiles ($practA, $practB)';
+      expect(told(r), [both]);
+    });
+    test('one of several profiles, when one holds', () async {
+      final r = await validate(
+        holding(either, {'resourceType': 'Practitioner', 'active': true}),
+      );
+      expect(told(r), isEmpty);
+    });
+    test("a type's profile that cannot be found", () async {
+      final r = await validate(
+        holding(lost, {'resourceType': 'Practitioner'}),
+      );
+      const notFound =
+          '$at: Specified profile $missing not found for entry resource of '
+          "type 'entry'";
+      expect(errors(r), [notFound, '$at: Unknown profile $missing']);
+    });
+    test('an outcome, named as HL7 names it', () async {
+      final r = await validate({
+        'resourceType': 'Bundle',
+        'meta': {
+          'profile': [outcome],
+        },
+        'type': 'batch-response',
+        'entry': [
+          {
+            'response': {
+              'status': '200',
+              'outcome': {
+                'resourceType': 'OperationOutcome',
+                'issue': [
+                  {'severity': 'information', 'code': 'informational'},
+                ],
+              },
+            },
+          },
+        ],
+      });
+      const here = 'Bundle.entry[0].response.outcome';
+      const notFound =
+          '$here: Specified profile $missing not found for outcome resource '
+          "of type 'outcome'";
+      expect(errors(r), [notFound, '$here: Unknown profile $missing']);
+    });
+    test('a type a profile of Resource does not allow', () async {
+      final r = await validate(holding(either, observation));
+      expect(
+        errors(r),
+        contains(
+          "$at: The type 'Observation' is not valid - must be Practitioner "
+          '(allowed = {2})',
+        ),
       );
     });
   });

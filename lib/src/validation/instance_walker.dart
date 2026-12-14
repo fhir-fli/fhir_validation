@@ -2907,6 +2907,24 @@ class _Walker {
       );
     }
     await _containsValid(item, types, name, held);
+    // checkChildByDefinition, after validateContains: the profiles the one
+    // type names. One that cannot be found is reported again at the
+    // element (VALIDATION_VAL_UNKNOWN_PROFILE); several are each checked,
+    // one of them must hold (VALIDATION_VAL_PROFILE_NOMATCH,
+    // MULTIPLEMATCHES). HL7's rule messages here carry no profile url.
+    final profiles =
+        types.length == 1 ? types.single.profiles : const <String>[];
+    if (structure &&
+        profiles.length == 1 &&
+        await definitionsAt(profiles.single) == null) {
+      results.addResult(
+        item,
+        'Unknown profile ${profiles.single}',
+        Severity.error,
+      );
+    } else if (structure && profiles.length > 1) {
+      await _againstProfiles(item, profiles, null, isResource: true);
+    }
     // checkChildByDefinition, more than one type: the type read is looked
     // up among them (getProfileForType; VALIDATION_VAL_NOTYPE).
     if (structure &&
@@ -3030,8 +3048,10 @@ class _Walker {
         Severity.error,
       );
       bad.forEach((profile, found) {
+        // Errors in the order found; a missing element's go to
+        // missingResults.
         final errors = [
-          for (final r in found.results)
+          for (final r in [...found.results, ...found.missingResults])
             if (r.severity == Severity.error) r.diagnostics,
         ];
         // summariseErrors: joined with ", ", the last with " and ".
@@ -3216,8 +3236,9 @@ class _Walker {
   Future<void> _againstProfiles(
     ObjectNode item,
     List<String> profiles,
-    String? url,
-  ) async {
+    String? url, {
+    bool isResource = false,
+  }) async {
     final good = <String, ValidationResults>{};
     final bad = <String, ValidationResults>{};
     for (final profile in profiles) {
@@ -3255,7 +3276,12 @@ class _Walker {
             .._unknownType = _unknownType
             .._internalRefs = _internalRefs
             .._refsInto = _refsInto;
-      await walker.object(item, definitions, idOf(first));
+      await walker.object(
+        item,
+        definitions,
+        idOf(first),
+        isResource: isResource,
+      );
       await walker.rootConstraints(item, definitions, idOf(first));
       (scratch.hasErrors ? bad : good)[profile] = scratch;
     }
@@ -5064,15 +5090,21 @@ enum _Held {
   none,
   contained,
   entry,
+  outcome,
+  issues,
   parameter,
   other;
 
   /// How a value of [element] (a resource) is held, by the element's base
   /// path.
-  /// HL7's SpecialElement.toHuman.
+  /// HL7's SpecialElement.toHuman (Element.java, org.hl7.fhir.core
+  /// 7.0.2). LOGICAL, a resource in a logical model, is not told apart
+  /// here.
   String get human => switch (this) {
     contained => 'contained',
     entry => 'entry',
+    outcome => 'outcome',
+    issues => 'issues',
     parameter => 'parameter',
     _ => '??',
   };
@@ -5086,6 +5118,9 @@ enum _Held {
         element.path;
     if (path.endsWith('.contained')) return contained;
     if (path == 'Bundle.entry.resource') return entry;
+    // SpecialElement.fromProperty: Bundle's outcome and issues.
+    if (path == 'Bundle.entry.response.outcome') return outcome;
+    if (path == 'Bundle.issues') return issues;
     if (path == 'Parameters.parameter.resource') return parameter;
     return other;
   }
