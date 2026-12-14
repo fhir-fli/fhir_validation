@@ -1004,6 +1004,107 @@ void main() {
       });
     },
   );
+
+  group('a resource element narrowed to more than one type', () {
+    // HL7's type-slicing-multiple (fhir-test-cases validator/, 876e36e),
+    // which HL7 passes: Bundle.entry sliced by the type of its resource,
+    // one slice allowing Practitioner or PractitionerRole. HL7's
+    // checkChildByDefinition (org.hl7.fhir.core 7.0.2) reads a value of an
+    // element with more than one type, when it is a resource, as its own
+    // type (`ei.getElement().isResource()` → `fhirType()`).
+    const url = 'http://example.org/StructureDefinition/type-slicing-multiple';
+    cache.see(
+      JsonNode.resource({
+        'resourceType': 'StructureDefinition',
+        'url': url,
+        'name': 'TypeSlicingMultiple',
+        'status': 'draft',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Bundle',
+        'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {
+              'id': 'Bundle.entry',
+              'path': 'Bundle.entry',
+              'slicing': {
+                'discriminator': [
+                  {'type': 'type', 'path': 'resource'},
+                ],
+                'rules': 'open',
+              },
+            },
+            {
+              'id': 'Bundle.entry:patient',
+              'path': 'Bundle.entry',
+              'sliceName': 'patient',
+              'min': 1,
+              'max': '1',
+            },
+            {
+              'id': 'Bundle.entry:patient.resource',
+              'path': 'Bundle.entry.resource',
+              'type': [
+                {'code': 'Patient'},
+              ],
+            },
+            {
+              'id': 'Bundle.entry:practitioner',
+              'path': 'Bundle.entry',
+              'sliceName': 'practitioner',
+              'min': 1,
+              'max': '2',
+            },
+            {
+              'id': 'Bundle.entry:practitioner.resource',
+              'path': 'Bundle.entry.resource',
+              'type': [
+                {'code': 'Practitioner'},
+                {'code': 'PractitionerRole'},
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    Map<String, dynamic> bundle(List<Map<String, dynamic>> resources) => {
+      'resourceType': 'Bundle',
+      'meta': {
+        'profile': [url],
+      },
+      'type': 'collection',
+      'entry': [
+        for (final r in resources) {'resource': r},
+      ],
+    };
+
+    test('each is read as its own type', () async {
+      final r = await validate(
+        bundle([
+          {'resourceType': 'Patient'},
+          {'resourceType': 'Practitioner'},
+          {'resourceType': 'PractitionerRole'},
+        ]),
+      );
+      expect(errors(r), isEmpty);
+    });
+    test('and still checked as that type', () async {
+      final r = await validate(
+        bundle([
+          {'resourceType': 'Patient'},
+          {'resourceType': 'Practitioner', 'nonsense': 1},
+        ]),
+      );
+      expect(
+        errors(r),
+        contains(
+          contains('Bundle.entry[1].resource.nonsense: Element not found'),
+        ),
+      );
+    });
+  });
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a

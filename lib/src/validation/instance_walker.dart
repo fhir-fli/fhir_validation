@@ -1655,7 +1655,15 @@ class _Walker {
       return _choiceType(element, name.substring(last.length - 3));
     }
     final codes = typeCodesOf(element, definitions.elements);
-    return codes.length == 1 ? codes.first : null;
+    if (codes.length == 1) return codes.first;
+    // A profile that narrows a resource element to more than one type
+    // (Bundle.entry.resource to Practitioner or PractitionerRole): the
+    // value is read as a resource, of its own type. HL7's
+    // checkChildByDefinition (org.hl7.fhir.core 7.0.2): with more than one
+    // type, `else if (ei.getElement().isResource()) { type =
+    // ei.getElement().fhirType(); }`.
+    if (codes.length > 1 && codes.every(_isResourceType)) return 'Resource';
+    return null;
   }
 
   /// The JSON shape of [property], as HL7's JsonParser checks it
