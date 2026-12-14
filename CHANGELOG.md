@@ -19,7 +19,14 @@
   step inside its path. A published snapshot whose slice children carry
   the unsliced element's ids (colonoscopyreport.no#0.7.4
   GastronetBundle) no longer makes each entry's fullUrl, id and meta
-  "Element not found".
+  "Element not found". Where a snapshot repeats an id, the first
+  element with it decides, children or none, as getChildMap's cache by
+  id does (KRGLesion's component slices: validator_cli 7.0.2 checks none
+  of Morphology's coding slices on another slice's code).
+- A problem HL7's JSON parser reports is reported once at its node, not
+  once per definition the node is walked against: an unknown property
+  in a resource claiming a profile was "Element not found" twice, from
+  the type and from the profile; validator_cli 7.0.2 reports it once.
 - HL7 validator suite (fhir-test-cases 876e36e), against 0.13.26: R4
   agrees 517 → 516, missed 171 → 173, false flags 8 → 7.
   profile-slicing-multiple now agrees; profile-slicing-multipleb reports
@@ -27,11 +34,13 @@
   move from agree to missed. Our 26 errors there are gone: 22 came from
   the snapshot ids, and of our 4 slice errors HL7 also reports 2
   (Colonoscopy, DiagnosticReport). Of HL7's 27 errors there, 18 are
-  from its terminology server (unknown Norwegian SNOMED codes in the
-  Procedure and the Observations), and 4 are profile matches it could
-  not find. With no terminology server, validator_cli 7.0.2 reports 4,
-  none of which we report: two about a NullFlavor code system version
-  it cannot find, in the Procedure; the Colonoscopy slice not found;
+  from its terminology server (unknown Norwegian SNOMED codes and a
+  wrong display, in the Procedure and the Observations), and 4 are
+  profile matches it could not find. With no terminology server,
+  validator_cli 7.0.2 reports 4, none of which we report, two of them in
+  the Procedure: a NullFlavor code system version it cannot find, and
+  NullFlavor#NA not in a required value set; the Colonoscopy slice not
+  found;
   and two MedicationStatements in a slice that allows none. Our check
   of those two against the slice's profile fails on their SNOMED codes,
   judged against its value set locally (a debug print of the check).

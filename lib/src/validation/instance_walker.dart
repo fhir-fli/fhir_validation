@@ -80,9 +80,12 @@ class Definitions {
             children.add(ordered[j]);
           }
         }
-        if (children.isNotEmpty) {
-          _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
-        }
+        // getChildMap caches what it finds by id, none included: where a
+        // snapshot repeats an id (colonoscopyreport.no#0.7.4 KRGLesion
+        // gives each component slice's code the unsliced code's id), the
+        // first element with it decides, as in validator_cli 7.0.2's
+        // result there.
+        _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
       }
     }
   }
@@ -353,13 +356,23 @@ class _Walker {
   }
 
   /// A problem HL7's JSON parser reports, the walk standing in for it or
-  /// not.
-  void _parseError(Node node, String message, String? url) =>
-      (_parsedTo ?? results).addResult(
-        node,
-        withUrlIfExists(message, url),
-        Severity.error,
-      );
+  /// not. HL7's parser reads the document once, so each problem is
+  /// reported once at its node, however many definitions (the type's, each
+  /// profile's) the node is walked against: validator_cli 7.0.2 gives one
+  /// "Unrecognized property" for a Patient that claims a profile, where
+  /// both walks find it. The first walk's url is kept.
+  void _parseError(Node node, String message, String? url) {
+    final to = _parsedTo ?? results;
+    if (to.results.any(
+      (e) =>
+          e.path == node.path &&
+          (e.diagnostics == message ||
+              e.diagnostics.startsWith('$message (from ')),
+    )) {
+      return;
+    }
+    to.addResult(node, withUrlIfExists(message, url), Severity.error);
+  }
 
   /// [_parseError] at [path], which is not [node]'s own: a primitive's
   /// element path when the problem is in its `_name` partner.

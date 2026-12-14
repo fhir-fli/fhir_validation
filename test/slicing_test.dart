@@ -1589,8 +1589,8 @@ void main() {
       final r = await validate(
         withPatient({'resourceType': 'Patient', 'active': true, 'bogus': 1}),
       );
-      expect(errors(r), isNot(contains(patientSlice)));
-      expect(errors(r), contains(contains('bogus')));
+      // HL7's parser reports the property once.
+      expect(errors(r), [contains('bogus')]);
     });
     test("a Bundle conforms by its first entry, as HL7's does", () async {
       for (final later in [
@@ -1687,6 +1687,43 @@ void main() {
         ],
       });
       expect(errors(r), isEmpty);
+    });
+  });
+  group("a snapshot element's children, found by place", () {
+    // ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2): the elements
+    // after an element one step inside its path, up to the first that is
+    // not inside it; cached by id, an element with none included.
+    Map<String, dynamic> e(String id, String path) => {
+      'id': id,
+      'path': path,
+    };
+    final definitions = Definitions.of(
+      JsonNode.resource({
+        'resourceType': 'StructureDefinition',
+        'url': 'http://example.org/StructureDefinition/places',
+        'snapshot': {
+          'element': [
+            e('A', 'A'),
+            e('A.b', 'A.b'),
+            e('A:s', 'A'),
+            // A slice child given the unsliced element's id.
+            e('A.b', 'A.b'),
+            e('A:s.b.x', 'A.b.x'),
+            e('A:s.c', 'A.c'),
+          ],
+        },
+      }),
+    );
+    List<String> childrenOf(String id) => [
+      for (final c in definitions.childrenOfId(id)) idOf(c),
+    ];
+
+    test('up to the first element not inside', () {
+      expect(childrenOf('A'), ['A.b']);
+      expect(childrenOf('A:s'), ['A.b', 'A:s.c']);
+    });
+    test('the first element with a repeated id decides, none included', () {
+      expect(childrenOf('A.b'), isEmpty);
     });
   });
 }
