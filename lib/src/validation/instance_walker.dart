@@ -4249,6 +4249,10 @@ class _Walker {
 
   /// Whether [node] conforms to the profile at [url]: walked against it, as
   /// HL7's conformsTo validates it, it has no errors.
+  /// HL7's conformsToProfile (InstanceValidator 7.0.2, line 431) hands a
+  /// resource to validateResource, which reports a profile for another
+  /// type (VALIDATION_VAL_PROFILE_WRONGTYPE, line 9025) and checks the
+  /// resource's own profiles; [resource] does both.
   Future<bool> _conformsTo(Node node, String url) async {
     if (node is! ObjectNode) return false;
     final definitions = await definitionsAt(url);
@@ -4275,6 +4279,13 @@ class _Walker {
     final isResource = node.children.any(
       (p) => p.key?.value == 'resourceType',
     );
+    if (isResource) {
+      await walker.resource(
+        node,
+        structureDefinition: await cache.getStructureDefinition(url),
+      );
+      return !scratch.hasErrors;
+    }
     await walker.object(node, definitions, idOf(first), isResource: isResource);
     await walker.rootConstraints(node, definitions, first.path);
     return !scratch.hasErrors;

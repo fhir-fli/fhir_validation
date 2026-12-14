@@ -1,5 +1,20 @@
 # fhir_validation
 
+## [0.13.27]
+
+- A slice picked by profile (a `profile` discriminator) holds a
+  resource only when the resource conforms as HL7's conformsTo checks
+  it: conformsToProfile (InstanceValidator 7.0.2) validates the resource
+  with validateResource, so a resource of another type than the
+  profile's does not conform (VALIDATION_VAL_PROFILE_WRONGTYPE), and the
+  profiles the resource itself claims in meta.profile are checked too.
+  Before, a Patient conformed to a Practitioner profile whose rules it
+  happened to meet, and each Bundle entry matched every slice.
+- HL7 validator suite (fhir-test-cases 876e36e), against 0.13.26: R4
+  agrees 517 → 518, false flags 8 → 7 (profile-slicing-multiple now
+  agrees; profile-slicing-multipleb reports HL7's one error, not 9). No
+  other row changes. R4B and R5 unchanged.
+
 ## [0.13.26]
 
 - A resource element narrowed to several resource types (a profile's

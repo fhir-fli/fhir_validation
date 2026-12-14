@@ -1395,6 +1395,183 @@ void main() {
       );
     });
   });
+
+  group('a slice picked by the profile its resource conforms to', () {
+    // HL7's profile-slicing-multiple and profile-slicing-multipleb
+    // (fhir-test-cases validator/, 876e36e; outcomes/java): Bundle.entry
+    // sliced by the profile of its resource. HL7's sliceMatches builds
+    // `resource.conformsTo(...)` for a profile discriminator, and
+    // conformsToProfile (InstanceValidator 7.0.2, line 431) validates the
+    // resource with validateResource, which fails a resource of another
+    // type than the profile's (VALIDATION_VAL_PROFILE_WRONGTYPE, line
+    // 9025). HL7 reports nothing for the first case and, for the second,
+    // only "Bundle.entry:myslicename2: max allowed = 1, but found 2".
+    const base = 'http://example.org/StructureDefinition/profile-slicing';
+    Map<String, dynamic> activeRequired(String type) => {
+      'resourceType': 'StructureDefinition',
+      'url': '$base-$type',
+      'name': 'Active$type',
+      'status': 'draft',
+      'kind': 'resource',
+      'abstract': false,
+      'type': type,
+      'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/$type',
+      'derivation': 'constraint',
+      'differential': {
+        'element': [
+          {'id': '$type.active', 'path': '$type.active', 'min': 1},
+        ],
+      },
+    };
+    for (final type in ['Patient', 'Practitioner', 'PractitionerRole']) {
+      cache.see(JsonNode.resource(activeRequired(type)));
+    }
+    String bundleProfile(String max) {
+      final url = '$base-bundle-$max';
+      cache.see(
+        JsonNode.resource({
+          'resourceType': 'StructureDefinition',
+          'url': url,
+          'name': 'ProfileSlicing$max',
+          'status': 'draft',
+          'kind': 'resource',
+          'abstract': false,
+          'type': 'Bundle',
+          'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+          'derivation': 'constraint',
+          'differential': {
+            'element': [
+              {
+                'id': 'Bundle.entry',
+                'path': 'Bundle.entry',
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'profile', 'path': 'resource'},
+                  ],
+                  'rules': 'open',
+                },
+              },
+              {
+                'id': 'Bundle.entry:patient',
+                'path': 'Bundle.entry',
+                'sliceName': 'patient',
+                'min': 1,
+                'max': '1',
+              },
+              {
+                'id': 'Bundle.entry:patient.resource',
+                'path': 'Bundle.entry.resource',
+                'type': [
+                  {
+                    'code': 'Patient',
+                    'profile': ['$base-Patient'],
+                  },
+                ],
+              },
+              {
+                'id': 'Bundle.entry:practitioner',
+                'path': 'Bundle.entry',
+                'sliceName': 'practitioner',
+                'min': 1,
+                'max': max,
+              },
+              {
+                'id': 'Bundle.entry:practitioner.resource',
+                'path': 'Bundle.entry.resource',
+                'type': [
+                  {
+                    'code': 'Practitioner',
+                    'profile': ['$base-Practitioner'],
+                  },
+                  {
+                    'code': 'PractitionerRole',
+                    'profile': ['$base-PractitionerRole'],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      return url;
+    }
+
+    final two = bundleProfile('2');
+    final one = bundleProfile('1');
+    // A Patient profile that also requires gender, claimed by the Patient
+    // in the third test.
+    const gender = '$base-gender';
+    cache.see(
+      JsonNode.resource(
+        activeRequired('Patient')
+          ..['url'] = gender
+          ..['name'] = 'GenderPatient'
+          ..['differential'] = {
+            'element': [
+              {'id': 'Patient.gender', 'path': 'Patient.gender', 'min': 1},
+            ],
+          },
+      ),
+    );
+    Map<String, dynamic> bundle(
+      String profile, {
+      List<String> patientClaims = const [],
+    }) => {
+      'resourceType': 'Bundle',
+      'meta': {
+        'profile': [profile],
+      },
+      'type': 'collection',
+      'entry': [
+        for (final type in ['Patient', 'Practitioner', 'PractitionerRole'])
+          {
+            'resource': {
+              'resourceType': type,
+              'active': true,
+              if (type == 'Patient' && patientClaims.isNotEmpty)
+                'meta': {'profile': patientClaims},
+            },
+          },
+      ],
+    };
+
+    test('each resource is in the one slice its type allows', () async {
+      final r = await validate(bundle(two));
+      expect(errors(r), isEmpty);
+    });
+    test('so a slice can hold too many', () async {
+      final r = await validate(bundle(one));
+      const max = 'Bundle.entry:practitioner: max allowed = 1, but found 2';
+      expect(errors(r), ['Bundle: $max (from $one)']);
+    });
+    test('a resource whose own profile fails conforms to nothing', () async {
+      // conformsToProfile's validateResource also checks the resource's
+      // meta.profile (start, InstanceValidator 7.0.2). validator_cli 7.0.2,
+      // run on these same profiles with the bundle profile named, gave
+      // two errors: the patient slice required but not found, at Bundle,
+      // and Patient.gender below its minimum, at Bundle.entry[0].resource.
+      final r = await validate(bundle(two, patientClaims: [gender]));
+      expect(errors(r), hasLength(2));
+      expect(
+        errors(r),
+        contains(
+          allOf(
+            startsWith('Bundle: '),
+            contains("Slice 'Bundle.entry:patient': a matching slice is"),
+          ),
+        ),
+      );
+      expect(
+        errors(r),
+        contains(
+          allOf(
+            startsWith('Bundle.entry[0].resource'),
+            contains('minimum required = 1, but only found 0'),
+          ),
+        ),
+      );
+    });
+  });
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a
