@@ -80,11 +80,15 @@ class Definitions {
             children.add(ordered[j]);
           }
         }
-        // Each element has its own: where a snapshot repeats an id
+        // Each element has its own, also where a snapshot repeats an id
         // (colonoscopyreport.no#0.7.4 KRGLesion gives each component
-        // slice's code the unsliced code's id), validator_cli 7.0.2 checks
-        // a value in one slice against that slice's code children only,
-        // whichever slice it meets first. By id, the first element.
+        // slice's code the unsliced code's id). This rests on a
+        // measurement: on a profile built that way, validator_cli 7.0.2
+        // checks a value in one slice against that slice's code children
+        // only, in either order of the values. getChildMap's cache, keyed
+        // by id, would predict the other result; why HL7 does not show it
+        // is unknown. By id (a contentReference), the first element, as
+        // getChildMap's contentReference loop takes it.
         _childrenOf[ordered[i]] = children;
         _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
       }
@@ -107,8 +111,10 @@ class Definitions {
     return Definitions(
       extractElements(structureDefinition),
       structureDefinitionUrl(structureDefinition),
+      // The first element with each id, as getChildMap's
+      // contentReference loop finds it.
       byId: {
-        for (final e in all)
+        for (final e in all.reversed)
           if (e.node.getChildByName('id')?.primitiveValue case final String id)
             id: e,
       },
@@ -370,16 +376,21 @@ class _Walker {
   /// both walks find it. The first walk's url is kept.
   void _parseError(Node node, String message, String? url) {
     final to = _parsedTo ?? results;
-    if (to.results.any(
-      (e) =>
-          e.path == node.path &&
-          (e.diagnostics == message ||
-              e.diagnostics.startsWith('$message (from ')),
-    )) {
-      return;
-    }
+    if (_parsedAlready(to, node.path, message)) return;
     to.addResult(node, withUrlIfExists(message, url), Severity.error);
   }
+
+  /// Whether [to] has [message] at [path], from any definition or none.
+  static bool _parsedAlready(
+    ValidationResults to,
+    String path,
+    String message,
+  ) => to.results.any(
+    (e) =>
+        e.path == path &&
+        (e.diagnostics == message ||
+            e.diagnostics.startsWith('$message (from ')),
+  );
 
   /// [_parseError] at [path], which is not [node]'s own: a primitive's
   /// element path when the problem is in its `_name` partner.
@@ -387,14 +398,7 @@ class _Walker {
   void _parseErrorAt(Node node, String path, String message, String? url) {
     final to = _parsedTo ?? results;
     final text = withUrlIfExists(message, url);
-    if (to.results.any(
-      (e) =>
-          e.path == path &&
-          (e.diagnostics == message ||
-              e.diagnostics.startsWith('$message (from ')),
-    )) {
-      return;
-    }
+    if (_parsedAlready(to, path, message)) return;
     final at = ValidationDiagnostics.create(node, text, Severity.error);
     to.results.add(
       ValidationDiagnostics(

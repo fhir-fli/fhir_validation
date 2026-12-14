@@ -682,7 +682,7 @@ void main() {
       );
 
       test(
-        "a slice's children added from its type are the profile's",
+        "a choice's children added from its type: a parser error once",
         () async {
           // validateElement checks the merged list against the profile. A
           // Period's start given twice is a problem HL7's JSON parser
@@ -1739,6 +1739,12 @@ void main() {
     test('the first element with a repeated id decides, none included', () {
       expect(childrenOf('A.b'), isEmpty);
     });
+    test('an id names the first element with it', () {
+      expect(
+        definitions.byId['A.b']?.node,
+        same(definitions.ordered[1].node),
+      );
+    });
   });
   group('slices whose code elements repeat one id', () {
     // As colonoscopyreport.no#0.7.4 KRGLesion: each component slice's code
@@ -1857,11 +1863,20 @@ void main() {
     ]) {
       test('components ${codes.join(', ')}', () async {
         final r = errors(await validate(observation(codes)));
+        // HL7's two: the A.code.text minimum, and coding not allowed
+        // by the profile (Validation_VAL_Profile_NotAllowed), which this
+        // validator words as "Element not found in StructureDefinition".
+        final atA = r.where((e) => e.startsWith('Observation.component[$a]'));
+        expect(atA, hasLength(2));
         expect(
-          r,
+          atA,
           contains(
-            allOf(startsWith('Observation.component[$a].code'), textMissing),
+            allOf(startsWith('Observation.component[$a].code:'), textMissing),
           ),
+        );
+        expect(
+          atA,
+          contains(startsWith('Observation.component[$a].code.coding:')),
         );
         expect(
           r.where((e) => e.startsWith('Observation.component[$b]')),

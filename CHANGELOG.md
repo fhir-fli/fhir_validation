@@ -21,9 +21,12 @@
   GastronetBundle) no longer makes each entry's fullUrl, id and meta
   "Element not found". Each element has its own children, also where
   a snapshot repeats an id (KRGLesion gives each component slice's code
-  the unsliced code's id): on a profile built that way, validator_cli
-  7.0.2 checks slice A's code children on the component in slice A
-  only, in either order of the components.
+  the unsliced code's id). That rests on a measurement, not on HL7's
+  code: on a profile built that way, validator_cli 7.0.2 checks slice
+  A's code children on the component in slice A only, in either order
+  of the components, though getChildMap caches children by id. An id
+  looked up as such (a contentReference) gives the first element with
+  it, as getChildMap's contentReference loop does; it gave the last.
 - A problem HL7's JSON parser reports is reported once at its node, not
   once per definition the node is walked against: an unknown property,
   or an object where a simple value belongs, in a resource claiming a
