@@ -1592,6 +1592,23 @@ void main() {
       // HL7's parser reports the property once.
       expect(errors(r), [contains('bogus')]);
     });
+    test('a parser error at a primitive is reported once', () async {
+      // validator_cli 7.0.2, a Patient claiming a profile with an object
+      // for birthDate: one error, at Patient.birthDate.
+      final r = await validate(
+        withPatient({
+          'resourceType': 'Patient',
+          'active': true,
+          'birthDate': {'x': 1},
+        }),
+      );
+      expect(errors(r), [
+        startsWith(
+          'Bundle.entry[0].resource.birthDate: This property must be a '
+          'simple value, not an Object',
+        ),
+      ]);
+    });
     test("a Bundle conforms by its first entry, as HL7's does", () async {
       for (final later in [
         {'resourceType': 'Patient', 'active': true},
@@ -1725,6 +1742,136 @@ void main() {
     test('the first element with a repeated id decides, none included', () {
       expect(childrenOf('A.b'), isEmpty);
     });
+  });
+  group('slices whose code elements repeat one id', () {
+    // As colonoscopyreport.no#0.7.4 KRGLesion: each component slice's code
+    // carries the unsliced Observation.component.code id. Built the same
+    // way on R4's Observation and run with validator_cli 7.0.2 in both
+    // orders of the two components: the component in slice A gets slice
+    // A's code.text (min 1) checked, the one in slice B nothing of it.
+    const url = 'http://example.org/StructureDefinition/repeated-code-id';
+    const system = 'http://example.org/cs';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Observation.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Observation.component');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Observation.component'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final component = elements.sublist(at, end);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'pattern', 'path': 'code'},
+        ],
+        'rules': 'open',
+      },
+    };
+    List<Map<String, dynamic>> slice(String name, String code, bool text) => [
+      for (final e in component)
+        if (e['id'] == 'Observation.component')
+          {...e, 'id': 'Observation.component:$name', 'sliceName': name}
+        else if (e['id'] == 'Observation.component.code') ...[
+          {
+            ...e,
+            'patternCodeableConcept': {
+              'coding': [
+                {'system': system, 'code': code},
+              ],
+            },
+          },
+          if (text)
+            {
+              'id': 'Observation.component:$name.code.text',
+              'path': 'Observation.component.code.text',
+              'short': 'text',
+              'definition': 'text',
+              'min': 1,
+              'max': '1',
+              'base': {'path': 'CodeableConcept.text', 'min': 0, 'max': '1'},
+              'type': [
+                {'code': 'string'},
+              ],
+            },
+        ] else
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Observation.component',
+              'Observation.component:$name',
+            ),
+          },
+    ];
+    elements.insertAll(end, [
+      ...slice('A', 'a', true),
+      ...slice('B', 'b', false),
+    ]);
+    cache.see(
+      JsonNode.resource(
+        {
+          ...base,
+          'id': 'repeated-code-id',
+          'url': url,
+          'name': 'RepeatedCodeId',
+          'derivation': 'constraint',
+          'baseDefinition':
+              'http://hl7.org/fhir/StructureDefinition/Observation',
+          'snapshot': {'element': elements},
+        }..remove('differential'),
+      ),
+    );
+    Map<String, dynamic> observation(List<String> codes) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [url],
+      },
+      'status': 'final',
+      'code': {'text': 'x'},
+      'component': [
+        for (final c in codes)
+          {
+            'code': {
+              'coding': [
+                {'system': system, 'code': c},
+              ],
+            },
+            'valueString': 'v',
+          },
+      ],
+    };
+    final textMissing = contains(
+      'Observation.component:A.code.text: minimum required = 1',
+    );
+
+    for (final (codes, a, b) in [
+      (['a', 'b'], 0, 1),
+      (['b', 'a'], 1, 0),
+    ]) {
+      test('components ${codes.join(', ')}', () async {
+        final r = errors(await validate(observation(codes)));
+        expect(
+          r,
+          contains(
+            allOf(startsWith('Observation.component[$a].code'), textMissing),
+          ),
+        );
+        expect(
+          r.where((e) => e.startsWith('Observation.component[$b]')),
+          isEmpty,
+        );
+      });
+    }
   });
 }
 

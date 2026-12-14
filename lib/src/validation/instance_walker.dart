@@ -80,11 +80,12 @@ class Definitions {
             children.add(ordered[j]);
           }
         }
-        // getChildMap caches what it finds by id, none included: where a
-        // snapshot repeats an id (colonoscopyreport.no#0.7.4 KRGLesion
-        // gives each component slice's code the unsliced code's id), the
-        // first element with it decides, as in validator_cli 7.0.2's
-        // result there.
+        // Each element has its own: where a snapshot repeats an id
+        // (colonoscopyreport.no#0.7.4 KRGLesion gives each component
+        // slice's code the unsliced code's id), validator_cli 7.0.2 checks
+        // a value in one slice against that slice's code children only,
+        // whichever slice it meets first. By id, the first element.
+        _childrenOf[ordered[i]] = children;
         _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
       }
     }
@@ -144,6 +145,7 @@ class Definitions {
 
   final Map<String, List<ElementNode>> _children = {};
   final Map<String, List<ElementNode>> _childrenById = {};
+  final Map<ElementNode, List<ElementNode>> _childrenOf = Map.identity();
 
   /// The elements directly inside [path] (no slices).
   List<ElementNode> childrenOf(String path) => _children[path] ?? const [];
@@ -151,6 +153,11 @@ class Definitions {
   /// The elements directly inside the element whose id is [id], in the
   /// definition's order: each element, followed by its slices.
   List<ElementNode> childrenOfId(String id) => _childrenById[id] ?? const [];
+
+  /// The elements directly inside [element], one of these: in a snapshot,
+  /// found by its place in it; otherwise by its id.
+  List<ElementNode> childrenOfElement(ElementNode element) =>
+      _childrenOf[element] ?? childrenOfId(idOf(element));
 }
 
 /// The id of [element], or its path when it has none (a definition built by
@@ -376,10 +383,16 @@ class _Walker {
 
   /// [_parseError] at [path], which is not [node]'s own: a primitive's
   /// element path when the problem is in its `_name` partner.
+  /// Once at [path], as [_parseError] is once at its node.
   void _parseErrorAt(Node node, String path, String message, String? url) {
     final to = _parsedTo ?? results;
     final text = withUrlIfExists(message, url);
-    if (to.results.any((e) => e.path == path && e.diagnostics == text)) {
+    if (to.results.any(
+      (e) =>
+          e.path == path &&
+          (e.diagnostics == message ||
+              e.diagnostics.startsWith('$message (from ')),
+    )) {
       return;
     }
     final at = ValidationDiagnostics.create(node, text, Severity.error);
@@ -1335,6 +1348,7 @@ class _Walker {
     String definitionPath, {
     bool isResource = false,
     (Definitions, String)? typeChildren,
+    ElementNode? element,
   }) async {
     // HL7's JsonParser.checkObject: "Object must have some content".
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
@@ -1355,7 +1369,10 @@ class _Walker {
     }
     // The definitions inside this one, by id: the slices of an element come
     // after it, and are matched to values below, after the element is.
-    final all = definitions.childrenOfId(definitionPath);
+    final all =
+        element == null
+            ? definitions.childrenOfId(definitionPath)
+            : definitions.childrenOfElement(element);
     String tail(ElementNode e) => e.path.substring(e.path.lastIndexOf('.') + 1);
     final own = {for (final c in all) tail(c)};
     final groups = [
@@ -2802,7 +2819,7 @@ class _Walker {
         );
       } else if (type != 'Extension' &&
           !_isResourceType(type) &&
-          definitions.childrenOfId(idOf(element)).isNotEmpty) {
+          definitions.childrenOfElement(element).isNotEmpty) {
         // A structure these definitions spell out: a BackboneElement or
         // Element defined inline, or a data type a profile constrains
         // inside (HL7's getChildMap; its type's definitions only when
@@ -2815,6 +2832,7 @@ class _Walker {
           item,
           definitions,
           idOf(element),
+          element: element,
           // HL7 checks the merged list against the profile, and says so
           // in its messages (validateElement).
           typeChildren:
@@ -2851,13 +2869,13 @@ class _Walker {
         // names is found (checkChildByDefinition leaves p as the last one's
         // lookup): measured, a missing last profile gives only "Unknown
         // profile", a missing first one does not stop it.
-        if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
+        if (definitions.childrenOfElement(element).isNotEmpty &&
             await _lastTypeProfileFound(element, held)) {
           // HL7 walks it in a context for the held resource (forContained,
           // forEntry), whose internal references are the resource's.
           await (_againstParentDefinitions()
                 .._refsInto = _internalRefs[item] ??= <String>{})
-              .object(item, definitions, idOf(element));
+              .object(item, definitions, idOf(element), element: element);
         }
       } else {
         // An extension is checked against the definition its url names,
@@ -4424,7 +4442,7 @@ class _Walker {
         fixed.getChildByName('system')?.primitiveValue == 'http://loinc.org') {
       return fixed.getChildByName('code')?.primitiveValue ?? '??';
     }
-    for (final c in definitions.childrenOfId(idOf(slice))) {
+    for (final c in definitions.childrenOfElement(slice)) {
       final value = c.node.getChildByName('fixed')?.primitiveValue;
       if (c.path.endsWith('.code') && value != null) return value;
     }

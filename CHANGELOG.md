@@ -19,14 +19,16 @@
   step inside its path. A published snapshot whose slice children carry
   the unsliced element's ids (colonoscopyreport.no#0.7.4
   GastronetBundle) no longer makes each entry's fullUrl, id and meta
-  "Element not found". Where a snapshot repeats an id, the first
-  element with it decides, children or none, as getChildMap's cache by
-  id does (KRGLesion's component slices: validator_cli 7.0.2 checks none
-  of Morphology's coding slices on another slice's code).
+  "Element not found". Each element has its own children, also where
+  a snapshot repeats an id (KRGLesion gives each component slice's code
+  the unsliced code's id): on a profile built that way, validator_cli
+  7.0.2 checks slice A's code children on the component in slice A
+  only, in either order of the components.
 - A problem HL7's JSON parser reports is reported once at its node, not
-  once per definition the node is walked against: an unknown property
-  in a resource claiming a profile was "Element not found" twice, from
-  the type and from the profile; validator_cli 7.0.2 reports it once.
+  once per definition the node is walked against: an unknown property,
+  or an object where a simple value belongs, in a resource claiming a
+  profile was reported twice, from the type and from the profile;
+  validator_cli 7.0.2 reports each once.
 - HL7 validator suite (fhir-test-cases 876e36e), against 0.13.26: R4
   agrees 517 → 516, missed 171 → 173, false flags 8 → 7.
   profile-slicing-multiple now agrees; profile-slicing-multipleb reports
