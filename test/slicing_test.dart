@@ -684,8 +684,10 @@ void main() {
       test(
         "a slice's children added from its type are the profile's",
         () async {
-          // validateElement checks the merged list against the profile: a
-          // Period's start given twice is reported from the profile.
+          // validateElement checks the merged list against the profile. A
+          // Period's start given twice is a problem HL7's JSON parser
+          // reports, once: validator_cli 7.0.2 on this profile and
+          // resource gives one error at the start, with no profile's url.
           final r = await validate({
             'resourceType': 'Observation',
             'meta': {
@@ -698,13 +700,8 @@ void main() {
             },
           });
           expect(
-            errors(r),
-            contains(
-              allOf(
-                contains('effectivePeriod.start'),
-                contains('(from $effective'),
-              ),
-            ),
+            errors(r).where((e) => e.contains('effectivePeriod.start')),
+            [contains('This property must be a simple value, not an Array')],
           );
         },
       );
