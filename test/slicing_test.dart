@@ -1004,6 +1004,397 @@ void main() {
       });
     },
   );
+
+  group('a resource element narrowed to more than one type', () {
+    // HL7's type-slicing-multiple (fhir-test-cases validator/, 876e36e),
+    // which HL7 passes: Bundle.entry sliced by the type of its resource,
+    // one slice allowing Practitioner or PractitionerRole. HL7's
+    // checkChildByDefinition (org.hl7.fhir.core 7.0.2) reads a value of an
+    // element with more than one type, when it is a resource, as its own
+    // type (`ei.getElement().isResource()` → `fhirType()`).
+    const url = 'http://example.org/StructureDefinition/type-slicing-multiple';
+    cache.see(
+      JsonNode.resource({
+        'resourceType': 'StructureDefinition',
+        'url': url,
+        'name': 'TypeSlicingMultiple',
+        'status': 'draft',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Bundle',
+        'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {
+              'id': 'Bundle.entry',
+              'path': 'Bundle.entry',
+              'slicing': {
+                'discriminator': [
+                  {'type': 'type', 'path': 'resource'},
+                ],
+                'rules': 'open',
+              },
+            },
+            {
+              'id': 'Bundle.entry:patient',
+              'path': 'Bundle.entry',
+              'sliceName': 'patient',
+              'min': 1,
+              'max': '1',
+            },
+            {
+              'id': 'Bundle.entry:patient.resource',
+              'path': 'Bundle.entry.resource',
+              'type': [
+                {'code': 'Patient'},
+              ],
+            },
+            {
+              'id': 'Bundle.entry:practitioner',
+              'path': 'Bundle.entry',
+              'sliceName': 'practitioner',
+              'min': 1,
+              'max': '2',
+            },
+            {
+              'id': 'Bundle.entry:practitioner.resource',
+              'path': 'Bundle.entry.resource',
+              'type': [
+                {'code': 'Practitioner'},
+                {'code': 'PractitionerRole'},
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    Map<String, dynamic> bundle(List<Map<String, dynamic>> resources) => {
+      'resourceType': 'Bundle',
+      'meta': {
+        'profile': [url],
+      },
+      'type': 'collection',
+      'entry': [
+        for (final r in resources) {'resource': r},
+      ],
+    };
+
+    test('each is read as its own type', () async {
+      final r = await validate(
+        bundle([
+          {'resourceType': 'Patient'},
+          {'resourceType': 'Practitioner'},
+          {'resourceType': 'PractitionerRole'},
+        ]),
+      );
+      expect(errors(r), isEmpty);
+    });
+    test('and still checked as that type', () async {
+      final r = await validate(
+        bundle([
+          {'resourceType': 'Patient'},
+          {'resourceType': 'Practitioner', 'nonsense': 1},
+        ]),
+      );
+      expect(
+        errors(r),
+        contains(
+          contains('Bundle.entry[1].resource.nonsense: Element not found'),
+        ),
+      );
+    });
+  });
+
+  group('a resource held where a profile names its types', () {
+    // HL7's checkChildByDefinition and validateContains
+    // (InstanceValidator.java, org.hl7.fhir.core 7.0.2), each message as
+    // validator_cli 7.0.2 gives it for the same profile and Bundle.
+    const one = 'http://example.org/StructureDefinition/entry-practitioner';
+    const two = 'http://example.org/StructureDefinition/entry-two';
+    const profiled = 'http://example.org/StructureDefinition/entry-profiled';
+    const practA = 'http://example.org/StructureDefinition/practitioner-a';
+    const practB = 'http://example.org/StructureDefinition/practitioner-b';
+    const either = 'http://example.org/StructureDefinition/entry-either';
+    const missing = 'http://example.org/StructureDefinition/missing';
+    const lost = 'http://example.org/StructureDefinition/entry-lost';
+    const outcome = 'http://example.org/StructureDefinition/outcome-lost';
+    Map<String, dynamic> narrowing(String url, List<Object> types) => {
+      'resourceType': 'StructureDefinition',
+      'url': url,
+      'name': url.split('/').last.replaceAll('-', ''),
+      'status': 'draft',
+      'kind': 'resource',
+      'abstract': false,
+      'type': 'Bundle',
+      'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+      'derivation': 'constraint',
+      'differential': {
+        'element': [
+          {
+            'id': 'Bundle.entry.resource',
+            'path': 'Bundle.entry.resource',
+            'type': types,
+          },
+        ],
+      },
+    };
+    for (final sd in [
+      narrowing(one, [
+        {'code': 'Practitioner'},
+      ]),
+      narrowing(two, [
+        {'code': 'Practitioner'},
+        {'code': 'PractitionerRole'},
+      ]),
+      narrowing(profiled, [
+        {
+          'code': 'Practitioner',
+          'profile': [practA],
+        },
+        {'code': 'PractitionerRole'},
+      ]),
+      narrowing(either, [
+        {
+          'code': 'Resource',
+          'profile': [practA, practB],
+        },
+      ]),
+      narrowing(lost, [
+        {
+          'code': 'Practitioner',
+          'profile': [missing],
+        },
+      ]),
+      {
+        ...narrowing(outcome, []),
+        'differential': {
+          'element': [
+            {
+              'id': 'Bundle.entry.response.outcome',
+              'path': 'Bundle.entry.response.outcome',
+              'type': [
+                {
+                  'code': 'OperationOutcome',
+                  'profile': [missing],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        'resourceType': 'StructureDefinition',
+        'url': practB,
+        'name': 'PractitionerB',
+        'status': 'draft',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Practitioner',
+        'baseDefinition':
+            'http://hl7.org/fhir/StructureDefinition/Practitioner',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {
+              'id': 'Practitioner.active',
+              'path': 'Practitioner.active',
+              'min': 1,
+            },
+          ],
+        },
+      },
+      {
+        'resourceType': 'StructureDefinition',
+        'url': practA,
+        'name': 'PractitionerA',
+        'status': 'draft',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Practitioner',
+        'baseDefinition':
+            'http://hl7.org/fhir/StructureDefinition/Practitioner',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {
+              'id': 'Practitioner.gender',
+              'path': 'Practitioner.gender',
+              'min': 1,
+            },
+          ],
+        },
+      },
+    ]) {
+      cache.see(JsonNode.resource(sd));
+    }
+    Map<String, dynamic> holding(String url, Map<String, dynamic> resource) => {
+      'resourceType': 'Bundle',
+      'meta': {
+        'profile': [url],
+      },
+      'type': 'collection',
+      'entry': [
+        {'resource': resource},
+      ],
+    };
+    final observation = {
+      'resourceType': 'Observation',
+      'status': 'final',
+      'code': {'text': 'x'},
+    };
+
+    const at = 'Bundle.entry[0].resource';
+    String notAllowed(String allowed) =>
+        "$at: The type 'Observation' is not valid - no resources allowed "
+        'here (allowed = $allowed)';
+
+    const wrongType =
+        "$at: The Profile '$one' definition allows for the type Practitioner "
+        'but found type Observation';
+    const noGender =
+        '$at: Practitioner.gender: minimum required = 1, but only found 0 '
+        '(from $practA)';
+
+    test('a type none of several allows', () async {
+      final r = await validate(holding(two, observation));
+      expect(errors(r), [
+        notAllowed('Practitioner, PractitionerRole'),
+        '$at: Unknown type Observation',
+      ]);
+    });
+    test('a type the one type is not', () async {
+      final r = await validate(holding(one, observation));
+      expect(errors(r), [
+        wrongType,
+        notAllowed('Practitioner'),
+      ]);
+    });
+    test('the profile an allowed type names', () async {
+      final r = await validate(
+        holding(profiled, {'resourceType': 'Practitioner'}),
+      );
+      expect(errors(r), [
+        noGender,
+      ]);
+      expect(
+        errors(
+          await validate(
+            holding(profiled, {
+              'resourceType': 'Practitioner',
+              'gender': 'male',
+            }),
+          ),
+        ),
+        isEmpty,
+      );
+    });
+
+    // Each against validator_cli 7.0.2, all severities but warnings.
+    List<String> told(ValidationResults r) => [
+      ...errors(r),
+      ...issues(r, 'information'),
+    ];
+    const gender =
+        'Practitioner.gender: minimum required = 1, but only found 0 '
+        '(from $practA)';
+    const active =
+        'Practitioner.active: minimum required = 1, but only found 0 '
+        '(from $practB)';
+    String marked(String message, String url, String name) =>
+        '$at: $message (validating against $url [$name])';
+
+    test('one of several profiles, when none holds', () async {
+      final r = await validate(
+        holding(either, {'resourceType': 'Practitioner'}),
+      );
+      const none =
+          '$at: The entry resource did not match any of the allowed '
+          'profiles (Type Resource: $practA, $practB)';
+      const noMatch =
+          '$at: Unable to find a match for the specified profile among '
+          'choices: $practA, $practB';
+      String because(String url, String message) =>
+          '$at: The entry resource did not match the profile $url '
+          'because: $message';
+      expect(
+        told(r),
+        unorderedEquals([
+          none,
+          noMatch,
+          marked(gender, practA, 'PractitionerA'),
+          marked(active, practB, 'PractitionerB'),
+          because(practA, gender),
+          because(practB, active),
+        ]),
+      );
+    });
+    test('one of several profiles, when both hold', () async {
+      final r = await validate(
+        holding(either, {
+          'resourceType': 'Practitioner',
+          'active': true,
+          'gender': 'male',
+        }),
+      );
+      const both =
+          '$at: The entry resource matched more than one of the allowed '
+          'profiles ($practA, $practB)';
+      expect(told(r), [both]);
+    });
+    test('one of several profiles, when one holds', () async {
+      final r = await validate(
+        holding(either, {'resourceType': 'Practitioner', 'active': true}),
+      );
+      expect(told(r), isEmpty);
+    });
+    test("a type's profile that cannot be found", () async {
+      final r = await validate(
+        holding(lost, {'resourceType': 'Practitioner'}),
+      );
+      const notFound =
+          '$at: Specified profile $missing not found for entry resource of '
+          "type 'entry'";
+      expect(errors(r), [notFound, '$at: Unknown profile $missing']);
+    });
+    test('an outcome, named as HL7 names it', () async {
+      final r = await validate({
+        'resourceType': 'Bundle',
+        'meta': {
+          'profile': [outcome],
+        },
+        'type': 'batch-response',
+        'entry': [
+          {
+            'response': {
+              'status': '200',
+              'outcome': {
+                'resourceType': 'OperationOutcome',
+                'issue': [
+                  {'severity': 'information', 'code': 'informational'},
+                ],
+              },
+            },
+          },
+        ],
+      });
+      const here = 'Bundle.entry[0].response.outcome';
+      const notFound =
+          '$here: Specified profile $missing not found for outcome resource '
+          "of type 'outcome'";
+      expect(errors(r), [notFound, '$here: Unknown profile $missing']);
+    });
+    test('a type a profile of Resource does not allow', () async {
+      final r = await validate(holding(either, observation));
+      expect(
+        errors(r),
+        contains(
+          "$at: The type 'Observation' is not valid - must be Practitioner "
+          '(allowed = {2})',
+        ),
+      );
+    });
+  });
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a
