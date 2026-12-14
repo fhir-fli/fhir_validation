@@ -1,5 +1,58 @@
 # fhir_validation
 
+## [0.13.27]
+
+- A slice picked by profile (a `profile` discriminator) holds a
+  resource only when the resource conforms as HL7's conformsTo checks
+  it: conformsToProfile (InstanceValidator 7.0.2) validates the resource
+  with validateResource, so a resource of another type than the
+  profile's does not conform (VALIDATION_VAL_PROFILE_WRONGTYPE), and the
+  profiles the resource itself claims in meta.profile are checked too.
+  Before, a Patient conformed to a Practitioner profile whose rules it
+  happened to meet, and each Bundle entry matched every slice.
+- That check counts only what HL7's validateResource reports: what
+  HL7's JSON parser reports (an unrecognized property) is not counted,
+  and a Bundle checked against a profile for its first entry's type is
+  judged by that entry alone, as validator_cli 7.0.2 judges both.
+- A snapshot element's children are found by place, as HL7's
+  ProfileUtilities.getChildMap finds them: the elements after it one
+  step inside its path. A published snapshot whose slice children carry
+  the unsliced element's ids (colonoscopyreport.no#0.7.4
+  GastronetBundle) no longer makes each entry's fullUrl, id and meta
+  "Element not found". Each element has its own children, also where
+  a snapshot repeats an id (KRGLesion gives each component slice's code
+  the unsliced code's id). That rests on a measurement, not on HL7's
+  code: on a profile built that way, validator_cli 7.0.2 checks slice
+  A's code children on the component in slice A only, in either order
+  of the components, though getChildMap caches children by id. An id
+  looked up as such (a contentReference) gives the first element with
+  it, as getChildMap's contentReference loop does; before, it gave the
+  last.
+- A problem HL7's JSON parser reports is reported once at its node, not
+  once per definition the node is walked against: an unknown property,
+  or an object where a simple value belongs, in a resource claiming a
+  profile was reported twice, from the type and from the profile;
+  validator_cli 7.0.2 reports each once.
+- HL7 validator suite (fhir-test-cases 876e36e), against 0.13.26: R4
+  agrees 517 → 516, missed 171 → 173, false flags 8 → 7.
+  profile-slicing-multiple now agrees; profile-slicing-multipleb reports
+  HL7's one error, not 9. no.gastronet and no.gastronet.message-limit
+  move from agree to missed. Our 26 errors there are gone: 22 came from
+  the snapshot ids, and of our 4 slice errors HL7 also reports 2
+  (Colonoscopy, DiagnosticReport). Of HL7's 27 errors on no.gastronet,
+  18 come from its terminology server (8 unknown Norwegian SNOMED codes,
+  a wrong display, 9 value sets it calls not valid), 3 are codings not
+  in the value set they are bound to, 4 are profile matches it could not
+  find, and 2 are those slices. With no terminology server,
+  validator_cli 7.0.2 reports 4 errors, none of which we report: in the
+  Procedure, a NullFlavor code system version it cannot find, and
+  NullFlavor#NA not in a required value set; the Colonoscopy slice not
+  found; and one error for the two MedicationStatements in a slice that
+  allows none. Our check of those two against the slice's profile
+  fails on their SNOMED codes, judged against its value set locally (a
+  debug print of the check).
+  No other row changes. R4B and R5 unchanged.
+
 ## [0.13.26]
 
 - A resource element narrowed to several resource types (a profile's

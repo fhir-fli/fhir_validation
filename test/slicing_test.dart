@@ -682,10 +682,12 @@ void main() {
       );
 
       test(
-        "a slice's children added from its type are the profile's",
+        "a choice's children added from its type: a parser error once",
         () async {
-          // validateElement checks the merged list against the profile: a
-          // Period's start given twice is reported from the profile.
+          // validateElement checks the merged list against the profile. A
+          // Period's start given twice is a problem HL7's JSON parser
+          // reports, once: validator_cli 7.0.2 on this profile and
+          // resource gives one error at the start, with no profile's url.
           final r = await validate({
             'resourceType': 'Observation',
             'meta': {
@@ -698,13 +700,8 @@ void main() {
             },
           });
           expect(
-            errors(r),
-            contains(
-              allOf(
-                contains('effectivePeriod.start'),
-                contains('(from $effective'),
-              ),
-            ),
+            errors(r).where((e) => e.contains('effectivePeriod.start')),
+            [contains('This property must be a simple value, not an Array')],
           );
         },
       );
@@ -1394,6 +1391,508 @@ void main() {
         ),
       );
     });
+  });
+
+  group('a slice picked by the profile its resource conforms to', () {
+    // HL7's profile-slicing-multiple and profile-slicing-multipleb
+    // (fhir-test-cases validator/, 876e36e; outcomes/java): Bundle.entry
+    // sliced by the profile of its resource. HL7's sliceMatches builds
+    // `resource.conformsTo(...)` for a profile discriminator, and
+    // conformsToProfile (InstanceValidator 7.0.2, line 431) validates the
+    // resource with validateResource, which fails a resource of another
+    // type than the profile's (VALIDATION_VAL_PROFILE_WRONGTYPE, line
+    // 9025). HL7 reports nothing for the first case and, for the second,
+    // only "Bundle.entry:myslicename2: max allowed = 1, but found 2".
+    const base = 'http://example.org/StructureDefinition/profile-slicing';
+    Map<String, dynamic> activeRequired(String type) => {
+      'resourceType': 'StructureDefinition',
+      'url': '$base-$type',
+      'name': 'Active$type',
+      'status': 'draft',
+      'kind': 'resource',
+      'abstract': false,
+      'type': type,
+      'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/$type',
+      'derivation': 'constraint',
+      'differential': {
+        'element': [
+          {'id': '$type.active', 'path': '$type.active', 'min': 1},
+        ],
+      },
+    };
+    for (final type in ['Patient', 'Practitioner', 'PractitionerRole']) {
+      cache.see(JsonNode.resource(activeRequired(type)));
+    }
+    String bundleProfile(String max) {
+      final url = '$base-bundle-$max';
+      cache.see(
+        JsonNode.resource({
+          'resourceType': 'StructureDefinition',
+          'url': url,
+          'name': 'ProfileSlicing$max',
+          'status': 'draft',
+          'kind': 'resource',
+          'abstract': false,
+          'type': 'Bundle',
+          'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+          'derivation': 'constraint',
+          'differential': {
+            'element': [
+              {
+                'id': 'Bundle.entry',
+                'path': 'Bundle.entry',
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'profile', 'path': 'resource'},
+                  ],
+                  'rules': 'open',
+                },
+              },
+              {
+                'id': 'Bundle.entry:patient',
+                'path': 'Bundle.entry',
+                'sliceName': 'patient',
+                'min': 1,
+                'max': '1',
+              },
+              {
+                'id': 'Bundle.entry:patient.resource',
+                'path': 'Bundle.entry.resource',
+                'type': [
+                  {
+                    'code': 'Patient',
+                    'profile': ['$base-Patient'],
+                  },
+                ],
+              },
+              {
+                'id': 'Bundle.entry:practitioner',
+                'path': 'Bundle.entry',
+                'sliceName': 'practitioner',
+                'min': 1,
+                'max': max,
+              },
+              {
+                'id': 'Bundle.entry:practitioner.resource',
+                'path': 'Bundle.entry.resource',
+                'type': [
+                  {
+                    'code': 'Practitioner',
+                    'profile': ['$base-Practitioner'],
+                  },
+                  {
+                    'code': 'PractitionerRole',
+                    'profile': ['$base-PractitionerRole'],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      return url;
+    }
+
+    final two = bundleProfile('2');
+    final one = bundleProfile('1');
+    // A Patient profile that also requires gender, claimed by the Patient
+    // in the third test.
+    const gender = '$base-gender';
+    cache.see(
+      JsonNode.resource(
+        activeRequired('Patient')
+          ..['url'] = gender
+          ..['name'] = 'GenderPatient'
+          ..['differential'] = {
+            'element': [
+              {'id': 'Patient.gender', 'path': 'Patient.gender', 'min': 1},
+            ],
+          },
+      ),
+    );
+    Map<String, dynamic> bundle(
+      String profile, {
+      List<String> patientClaims = const [],
+    }) => {
+      'resourceType': 'Bundle',
+      'meta': {
+        'profile': [profile],
+      },
+      'type': 'collection',
+      'entry': <Map<String, dynamic>>[
+        for (final type in ['Patient', 'Practitioner', 'PractitionerRole'])
+          {
+            'resource': {
+              'resourceType': type,
+              'active': true,
+              if (type == 'Patient' && patientClaims.isNotEmpty)
+                'meta': {'profile': patientClaims},
+            },
+          },
+      ],
+    };
+
+    test('each resource is in the one slice its type allows', () async {
+      final r = await validate(bundle(two));
+      expect(errors(r), isEmpty);
+    });
+    test('so a slice can hold too many', () async {
+      final r = await validate(bundle(one));
+      const max = 'Bundle.entry:practitioner: max allowed = 1, but found 2';
+      expect(errors(r), ['Bundle: $max (from $one)']);
+    });
+    test('a resource whose own profile fails conforms to nothing', () async {
+      // conformsToProfile's validateResource also checks the resource's
+      // meta.profile (start, InstanceValidator 7.0.2). validator_cli 7.0.2,
+      // run on these same profiles with the bundle profile named, gave
+      // two errors: the patient slice required but not found, at Bundle,
+      // and Patient.gender below its minimum, at Bundle.entry[0].resource.
+      final r = await validate(bundle(two, patientClaims: [gender]));
+      expect(errors(r), hasLength(2));
+      expect(
+        errors(r),
+        contains(
+          allOf(
+            startsWith('Bundle: '),
+            contains("Slice 'Bundle.entry:patient': a matching slice is"),
+          ),
+        ),
+      );
+      expect(
+        errors(r),
+        contains(
+          allOf(
+            startsWith('Bundle.entry[0].resource'),
+            contains('minimum required = 1, but only found 0'),
+          ),
+        ),
+      );
+    });
+    // conformsToProfile collects only what validateResource reports; what
+    // HL7's JSON parser reports (an unrecognized property) is not among it.
+    // validator_cli 7.0.2 on these profiles: a Patient entry with an
+    // unknown property still fills the patient slice (its one error is the
+    // property), and so does a Bundle entry whose first entry is a Patient
+    // (validateResource tries the first entry of a Bundle), whether or not
+    // a later entry in it has an unknown property.
+    Map<String, dynamic> withPatient(Map<String, dynamic> patient) {
+      final b = bundle(two);
+      (b['entry'] as List<Map<String, dynamic>>)[0] = {'resource': patient};
+      return b;
+    }
+
+    final patientSlice = contains("Slice 'Bundle.entry:patient'");
+    test('a parser error does not stop a resource conforming', () async {
+      final r = await validate(
+        withPatient({'resourceType': 'Patient', 'active': true, 'bogus': 1}),
+      );
+      // HL7's parser reports the property once.
+      expect(errors(r), [contains('bogus')]);
+    });
+    test('a parser error at a primitive is reported once', () async {
+      // validator_cli 7.0.2, a Patient claiming a profile with an object
+      // for birthDate: one error, at Patient.birthDate.
+      final r = await validate(
+        withPatient({
+          'resourceType': 'Patient',
+          'active': true,
+          'birthDate': {'x': 1},
+        }),
+      );
+      expect(errors(r), [
+        startsWith(
+          'Bundle.entry[0].resource.birthDate: This property must be a '
+          'simple value, not an Object',
+        ),
+      ]);
+    });
+    test("a Bundle conforms by its first entry, as HL7's does", () async {
+      for (final later in [
+        {'resourceType': 'Patient', 'active': true},
+        {'resourceType': 'Patient', 'active': true, 'bogus': 1},
+      ]) {
+        final r = await validate(
+          withPatient({
+            'resourceType': 'Bundle',
+            'type': 'collection',
+            'entry': [
+              {
+                'resource': {'resourceType': 'Patient', 'active': true},
+              },
+              {'resource': later},
+            ],
+          }),
+        );
+        expect(errors(r), isNot(contains(patientSlice)));
+      }
+    });
+  });
+  group("a slice's children where the snapshot's ids are wrong", () {
+    // colonoscopyreport.no#0.7.4's GastronetBundle snapshot gives each
+    // Bundle.entry slice's children the unsliced element's ids
+    // (`Bundle.entry.fullUrl` after `Bundle.entry:Colonoscopy`). HL7's
+    // ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2) finds a
+    // snapshot element's children by place, the elements after it one
+    // step inside its path, so HL7's validator reads them as the slice's
+    // and reports nothing of the entry's fullUrl (fhir-test-cases
+    // no.gastronet, outcomes/java).
+    const url = 'http://example.org/StructureDefinition/wrong-slice-ids';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Bundle.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final entryAt = elements.indexWhere((e) => e['id'] == 'Bundle.entry');
+    final entryEnd = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Bundle.entry'),
+      entryAt + 1,
+    );
+    final entry = elements[entryAt];
+    final inside = elements.sublist(entryAt + 1, entryEnd);
+    entry['slicing'] = {
+      'discriminator': [
+        {'type': 'exists', 'path': 'resource'},
+      ],
+      'rules': 'open',
+    };
+    final slice = [
+      {...entry, 'id': 'Bundle.entry:held', 'sliceName': 'held'}
+        ..remove('slicing'),
+      for (final e in inside)
+        if (e['id'] == 'Bundle.entry.resource')
+          {...e, 'id': 'Bundle.entry:held.resource', 'min': 1}
+        else
+          // The unsliced element's id, as in GastronetBundle.
+          {...e},
+    ];
+    elements.insertAll(entryEnd, slice);
+    cache.see(
+      JsonNode.resource(
+        {
+          ...base,
+          'id': 'wrong-slice-ids',
+          'url': url,
+          'name': 'WrongSliceIds',
+          'derivation': 'constraint',
+          'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+          'snapshot': {'element': elements},
+        }..remove('differential'),
+      ),
+    );
+
+    test("an entry in the slice keeps the entry's elements", () async {
+      final r = await validate({
+        'resourceType': 'Bundle',
+        'meta': {
+          'profile': [url],
+        },
+        'type': 'collection',
+        'entry': [
+          {
+            'fullUrl': 'urn:uuid:b7b795c0-9343-41b4-910b-361c93d5497c',
+            'resource': {'resourceType': 'Patient', 'active': true},
+          },
+        ],
+      });
+      expect(errors(r), isEmpty);
+    });
+  });
+  group("a snapshot element's children, found by place", () {
+    // ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2): the elements
+    // after an element one step inside its path, up to the first that is
+    // not inside it; cached by id, an element with none included.
+    Map<String, dynamic> e(String id, String path) => {
+      'id': id,
+      'path': path,
+    };
+    final definitions = Definitions.of(
+      JsonNode.resource({
+        'resourceType': 'StructureDefinition',
+        'url': 'http://example.org/StructureDefinition/places',
+        'snapshot': {
+          'element': [
+            e('A', 'A'),
+            e('A.b', 'A.b'),
+            e('A:s', 'A'),
+            // A slice child given the unsliced element's id.
+            e('A.b', 'A.b'),
+            e('A:s.b.x', 'A.b.x'),
+            e('A:s.c', 'A.c'),
+          ],
+        },
+      }),
+    );
+    List<String> childrenOf(String id) => [
+      for (final c in definitions.childrenOfId(id)) idOf(c),
+    ];
+
+    test('up to the first element not inside', () {
+      expect(childrenOf('A'), ['A.b']);
+      expect(childrenOf('A:s'), ['A.b', 'A:s.c']);
+    });
+    test('the first element with a repeated id decides, none included', () {
+      expect(childrenOf('A.b'), isEmpty);
+    });
+    test('an id names the first element with it', () {
+      expect(
+        definitions.byId['A.b']?.node,
+        same(definitions.ordered[1].node),
+      );
+      // In the definition's order (ofType's choice lookup takes the
+      // first match from it).
+      expect(definitions.byId.keys, [
+        'A',
+        'A.b',
+        'A:s',
+        'A:s.b.x',
+        'A:s.c',
+      ]);
+    });
+  });
+  group('slices whose code elements repeat one id', () {
+    // As colonoscopyreport.no#0.7.4 KRGLesion: each component slice's code
+    // carries the unsliced Observation.component.code id. Built the same
+    // way on R4's Observation and run with validator_cli 7.0.2 in both
+    // orders of the two components: the component in slice A gets slice
+    // A's code.text (min 1) checked, the one in slice B nothing of it.
+    const url = 'http://example.org/StructureDefinition/repeated-code-id';
+    const system = 'http://example.org/cs';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Observation.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Observation.component');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Observation.component'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final component = elements.sublist(at, end);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'pattern', 'path': 'code'},
+        ],
+        'rules': 'open',
+      },
+    };
+    List<Map<String, dynamic>> slice(String name, String code, bool text) => [
+      for (final e in component)
+        if (e['id'] == 'Observation.component')
+          {...e, 'id': 'Observation.component:$name', 'sliceName': name}
+        else if (e['id'] == 'Observation.component.code') ...[
+          {
+            ...e,
+            'patternCodeableConcept': {
+              'coding': [
+                {'system': system, 'code': code},
+              ],
+            },
+          },
+          if (text)
+            {
+              'id': 'Observation.component:$name.code.text',
+              'path': 'Observation.component.code.text',
+              'short': 'text',
+              'definition': 'text',
+              'min': 1,
+              'max': '1',
+              'base': {'path': 'CodeableConcept.text', 'min': 0, 'max': '1'},
+              'type': [
+                {'code': 'string'},
+              ],
+            },
+        ] else
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Observation.component',
+              'Observation.component:$name',
+            ),
+          },
+    ];
+    elements.insertAll(end, [
+      ...slice('A', 'a', true),
+      ...slice('B', 'b', false),
+    ]);
+    cache.see(
+      JsonNode.resource(
+        {
+          ...base,
+          'id': 'repeated-code-id',
+          'url': url,
+          'name': 'RepeatedCodeId',
+          'derivation': 'constraint',
+          'baseDefinition':
+              'http://hl7.org/fhir/StructureDefinition/Observation',
+          'snapshot': {'element': elements},
+        }..remove('differential'),
+      ),
+    );
+    Map<String, dynamic> observation(List<String> codes) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [url],
+      },
+      'status': 'final',
+      'code': {'text': 'x'},
+      'component': [
+        for (final c in codes)
+          {
+            'code': {
+              'coding': [
+                {'system': system, 'code': c},
+              ],
+            },
+            'valueString': 'v',
+          },
+      ],
+    };
+    final textMissing = contains(
+      'Observation.component:A.code.text: minimum required = 1',
+    );
+
+    for (final (codes, a, b) in [
+      (['a', 'b'], 0, 1),
+      (['b', 'a'], 1, 0),
+    ]) {
+      test('components ${codes.join(', ')}', () async {
+        final r = errors(await validate(observation(codes)));
+        // HL7's two: the A.code.text minimum, and coding not allowed
+        // by the profile (Validation_VAL_Profile_NotAllowed), which this
+        // validator words as "Element not found in StructureDefinition".
+        final atA = r.where((e) => e.startsWith('Observation.component[$a]'));
+        expect(atA, hasLength(2));
+        expect(
+          atA,
+          contains(
+            allOf(startsWith('Observation.component[$a].code:'), textMissing),
+          ),
+        );
+        expect(
+          atA,
+          contains(startsWith('Observation.component[$a].code.coding:')),
+        );
+        expect(
+          r.where((e) => e.startsWith('Observation.component[$b]')),
+          isEmpty,
+        );
+      });
+    }
   });
 }
 

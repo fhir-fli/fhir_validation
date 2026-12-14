@@ -61,6 +61,38 @@ class Definitions {
       if (dot < 0) continue;
       (_childrenById[id.substring(0, dot)] ??= []).add(element);
     }
+    // HL7's ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2) finds
+    // an element's children in a snapshot by place, not id: the elements
+    // after it whose path is one step inside its path, up to the first
+    // that is not inside it. A snapshot whose ids are wrong (a slice's
+    // child with the unsliced element's id, colonoscopyreport.no#0.7.4
+    // GastronetBundle) still gives each slice its children.
+    if (hasSnapshot && ordered != null) {
+      _childrenById.clear();
+      for (var i = 0; i < ordered.length; i++) {
+        final path = ordered[i].path;
+        final inside = '$path.';
+        final children = <ElementNode>[];
+        for (var j = i + 1; j < ordered.length; j++) {
+          final childPath = ordered[j].path;
+          if (!childPath.startsWith(inside)) break;
+          if (!childPath.substring(inside.length).contains('.')) {
+            children.add(ordered[j]);
+          }
+        }
+        // Each element has its own, also where a snapshot repeats an id
+        // (colonoscopyreport.no#0.7.4 KRGLesion gives each component
+        // slice's code the unsliced code's id). This rests on a
+        // measurement: on a profile built that way, validator_cli 7.0.2
+        // checks a value in one slice against that slice's code children
+        // only, in either order of the values. getChildMap's cache, keyed
+        // by id, would predict the other result; why HL7 does not show it
+        // is unknown. By id (a contentReference), the first element, as
+        // getChildMap's contentReference loop takes it.
+        _childrenOf[ordered[i]] = children;
+        _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
+      }
+    }
   }
 
   /// The definitions of [structureDefinition].
@@ -76,14 +108,18 @@ class Definitions {
           in snapshot.isNotEmpty ? snapshot : elementsOf('differential'))
         ElementNode(e),
     ];
+    // The first element with each id, as getChildMap's contentReference
+    // loop finds it, in the definition's order.
+    final byId = <String, ElementNode>{};
+    for (final e in all) {
+      if (e.node.getChildByName('id')?.primitiveValue case final String id) {
+        byId.putIfAbsent(id, () => e);
+      }
+    }
     return Definitions(
       extractElements(structureDefinition),
       structureDefinitionUrl(structureDefinition),
-      byId: {
-        for (final e in all)
-          if (e.node.getChildByName('id')?.primitiveValue case final String id)
-            id: e,
-      },
+      byId: byId,
       ordered: all,
       hasSnapshot: snapshot.isNotEmpty,
     );
@@ -117,6 +153,7 @@ class Definitions {
 
   final Map<String, List<ElementNode>> _children = {};
   final Map<String, List<ElementNode>> _childrenById = {};
+  final Map<ElementNode, List<ElementNode>> _childrenOf = Map.identity();
 
   /// The elements directly inside [path] (no slices).
   List<ElementNode> childrenOf(String path) => _children[path] ?? const [];
@@ -124,6 +161,11 @@ class Definitions {
   /// The elements directly inside the element whose id is [id], in the
   /// definition's order: each element, followed by its slices.
   List<ElementNode> childrenOfId(String id) => _childrenById[id] ?? const [];
+
+  /// The elements directly inside [element], one of these: in a snapshot,
+  /// found by its place in it; otherwise by its id.
+  List<ElementNode> childrenOfElement(ElementNode element) =>
+      _childrenOf[element] ?? childrenOfId(idOf(element));
 }
 
 /// The id of [element], or its path when it has none (a definition built by
@@ -317,7 +359,8 @@ class _Walker {
             allowExamples: allowExamples,
             allowComments: allowComments,
             containedPolicy: containedPolicy,
-            parsedTo: results,
+            // Where this walk's own parser problems go.
+            parsedTo: _parsedTo ?? results,
           )
           .._types.addAll(_types)
           .._extensionDefinitions.addAll(_extensionDefinitions)
@@ -328,22 +371,36 @@ class _Walker {
   }
 
   /// A problem HL7's JSON parser reports, the walk standing in for it or
-  /// not.
-  void _parseError(Node node, String message, String? url) =>
-      (_parsedTo ?? results).addResult(
-        node,
-        withUrlIfExists(message, url),
-        Severity.error,
-      );
+  /// not. HL7's parser reads the document once, so each problem is
+  /// reported once at its node, however many definitions (the type's, each
+  /// profile's) the node is walked against: validator_cli 7.0.2 gives one
+  /// "Unrecognized property" for a Patient that claims a profile, where
+  /// both walks find it. The first walk's url is kept.
+  void _parseError(Node node, String message, String? url) {
+    final to = _parsedTo ?? results;
+    if (_parsedAlready(to, node.path, message)) return;
+    to.addResult(node, withUrlIfExists(message, url), Severity.error);
+  }
+
+  /// Whether [to] has [message] at [path], from any definition or none.
+  static bool _parsedAlready(
+    ValidationResults to,
+    String path,
+    String message,
+  ) => to.results.any(
+    (e) =>
+        e.path == path &&
+        (e.diagnostics == message ||
+            e.diagnostics.startsWith('$message (from ')),
+  );
 
   /// [_parseError] at [path], which is not [node]'s own: a primitive's
   /// element path when the problem is in its `_name` partner.
+  /// Once at [path], as [_parseError] is once at its node.
   void _parseErrorAt(Node node, String path, String message, String? url) {
     final to = _parsedTo ?? results;
     final text = withUrlIfExists(message, url);
-    if (to.results.any((e) => e.path == path && e.diagnostics == text)) {
-      return;
-    }
+    if (_parsedAlready(to, path, message)) return;
     final at = ValidationDiagnostics.create(node, text, Severity.error);
     to.results.add(
       ValidationDiagnostics(
@@ -1297,6 +1354,7 @@ class _Walker {
     String definitionPath, {
     bool isResource = false,
     (Definitions, String)? typeChildren,
+    ElementNode? element,
   }) async {
     // HL7's JsonParser.checkObject: "Object must have some content".
     if (node.children.isEmpty && _does(InstanceCheck.structure)) {
@@ -1317,7 +1375,10 @@ class _Walker {
     }
     // The definitions inside this one, by id: the slices of an element come
     // after it, and are matched to values below, after the element is.
-    final all = definitions.childrenOfId(definitionPath);
+    final all =
+        element == null
+            ? definitions.childrenOfId(definitionPath)
+            : definitions.childrenOfElement(element);
     String tail(ElementNode e) => e.path.substring(e.path.lastIndexOf('.') + 1);
     final own = {for (final c in all) tail(c)};
     final groups = [
@@ -2764,7 +2825,7 @@ class _Walker {
         );
       } else if (type != 'Extension' &&
           !_isResourceType(type) &&
-          definitions.childrenOfId(idOf(element)).isNotEmpty) {
+          definitions.childrenOfElement(element).isNotEmpty) {
         // A structure these definitions spell out: a BackboneElement or
         // Element defined inline, or a data type a profile constrains
         // inside (HL7's getChildMap; its type's definitions only when
@@ -2777,6 +2838,7 @@ class _Walker {
           item,
           definitions,
           idOf(element),
+          element: element,
           // HL7 checks the merged list against the profile, and says so
           // in its messages (validateElement).
           typeChildren:
@@ -2813,13 +2875,13 @@ class _Walker {
         // names is found (checkChildByDefinition leaves p as the last one's
         // lookup): measured, a missing last profile gives only "Unknown
         // profile", a missing first one does not stop it.
-        if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
+        if (definitions.childrenOfElement(element).isNotEmpty &&
             await _lastTypeProfileFound(element, held)) {
           // HL7 walks it in a context for the held resource (forContained,
           // forEntry), whose internal references are the resource's.
           await (_againstParentDefinitions()
                 .._refsInto = _internalRefs[item] ??= <String>{})
-              .object(item, definitions, idOf(element));
+              .object(item, definitions, idOf(element), element: element);
         }
       } else {
         // An extension is checked against the definition its url names,
@@ -4249,12 +4311,20 @@ class _Walker {
 
   /// Whether [node] conforms to the profile at [url]: walked against it, as
   /// HL7's conformsTo validates it, it has no errors.
+  /// HL7's conformsToProfile (InstanceValidator 7.0.2, line 431) hands a
+  /// resource to validateResource, which reports a profile for another
+  /// type (VALIDATION_VAL_PROFILE_WRONGTYPE, line 9025) and checks the
+  /// resource's own profiles; [resource] does both.
   Future<bool> _conformsTo(Node node, String url) async {
     if (node is! ObjectNode) return false;
     final definitions = await definitionsAt(url);
     final first = definitions == null ? null : rootOf(definitions);
     if (definitions == null || first == null) return false;
     final scratch = ValidationResults();
+    // conformsToProfile counts only what validateResource reports into its
+    // own list; what HL7's JSON parser reported (an unrecognized property)
+    // was reported once, as the document was read, and is not in it
+    // (validator_cli 7.0.2: such a resource still fills its slice).
     final walker =
         _Walker(
             model,
@@ -4263,6 +4333,7 @@ class _Walker {
             scratch,
             checks,
             containedPolicy: containedPolicy,
+            parsedTo: ValidationResults(),
           )
           .._reportsWriting = false
           .._types.addAll(_types)
@@ -4275,6 +4346,13 @@ class _Walker {
     final isResource = node.children.any(
       (p) => p.key?.value == 'resourceType',
     );
+    if (isResource) {
+      await walker.resource(
+        node,
+        structureDefinition: await cache.getStructureDefinition(url),
+      );
+      return !scratch.hasErrors;
+    }
     await walker.object(node, definitions, idOf(first), isResource: isResource);
     await walker.rootConstraints(node, definitions, first.path);
     return !scratch.hasErrors;
@@ -4370,7 +4448,7 @@ class _Walker {
         fixed.getChildByName('system')?.primitiveValue == 'http://loinc.org') {
       return fixed.getChildByName('code')?.primitiveValue ?? '??';
     }
-    for (final c in definitions.childrenOfId(idOf(slice))) {
+    for (final c in definitions.childrenOfElement(slice)) {
       final value = c.node.getChildByName('fixed')?.primitiveValue;
       if (c.path.endsWith('.code') && value != null) return value;
     }
