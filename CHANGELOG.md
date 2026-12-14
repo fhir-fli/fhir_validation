@@ -1,5 +1,14 @@
 # fhir_validation
 
+## [0.13.25]
+
+- Requires fhir_path 0.15.13, whose `resolve()` of a `#id` reference
+  looks in the resource holding the reference, as HL7's FHIRPathEngine
+  does (findContainingResource), not only in `%rootResource`. A rule on
+  a Bundle resolving an entry's contained resource now holds.
+- HL7 validator suite (fhir-test-cases 876e36e): bundle-resolve-deep
+  agrees with HL7 (R4 false flags 10 → 9); no other verdict changes.
+
 ## [0.13.24]
 
 - dom-3 is checked as HL7's validator checks it, in code, never by its
