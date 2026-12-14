@@ -61,6 +61,30 @@ class Definitions {
       if (dot < 0) continue;
       (_childrenById[id.substring(0, dot)] ??= []).add(element);
     }
+    // HL7's ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2) finds
+    // an element's children in a snapshot by place, not id: the elements
+    // after it whose path is one step inside its path, up to the first
+    // that is not inside it. A snapshot whose ids are wrong (a slice's
+    // child with the unsliced element's id, colonoscopyreport.no#0.7.4
+    // GastronetBundle) still gives each slice its children.
+    if (hasSnapshot && ordered != null) {
+      _childrenById.clear();
+      for (var i = 0; i < ordered.length; i++) {
+        final path = ordered[i].path;
+        final inside = '$path.';
+        final children = <ElementNode>[];
+        for (var j = i + 1; j < ordered.length; j++) {
+          final childPath = ordered[j].path;
+          if (!childPath.startsWith(inside)) break;
+          if (!childPath.substring(inside.length).contains('.')) {
+            children.add(ordered[j]);
+          }
+        }
+        if (children.isNotEmpty) {
+          _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
+        }
+      }
+    }
   }
 
   /// The definitions of [structureDefinition].
@@ -317,7 +341,8 @@ class _Walker {
             allowExamples: allowExamples,
             allowComments: allowComments,
             containedPolicy: containedPolicy,
-            parsedTo: results,
+            // Where this walk's own parser problems go.
+            parsedTo: _parsedTo ?? results,
           )
           .._types.addAll(_types)
           .._extensionDefinitions.addAll(_extensionDefinitions)
@@ -4259,6 +4284,10 @@ class _Walker {
     final first = definitions == null ? null : rootOf(definitions);
     if (definitions == null || first == null) return false;
     final scratch = ValidationResults();
+    // conformsToProfile counts only what validateResource reports into its
+    // own list; what HL7's JSON parser reported (an unrecognized property)
+    // was reported once, as the document was read, and is not in it
+    // (validator_cli 7.0.2: such a resource still fills its slice).
     final walker =
         _Walker(
             model,
@@ -4267,6 +4296,7 @@ class _Walker {
             scratch,
             checks,
             containedPolicy: containedPolicy,
+            parsedTo: ValidationResults(),
           )
           .._reportsWriting = false
           .._types.addAll(_types)

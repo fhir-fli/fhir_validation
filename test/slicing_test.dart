@@ -1522,7 +1522,7 @@ void main() {
         'profile': [profile],
       },
       'type': 'collection',
-      'entry': [
+      'entry': <Map<String, dynamic>>[
         for (final type in ['Patient', 'Practitioner', 'PractitionerRole'])
           {
             'resource': {
@@ -1570,6 +1570,123 @@ void main() {
           ),
         ),
       );
+    });
+    // conformsToProfile collects only what validateResource reports; what
+    // HL7's JSON parser reports (an unrecognized property) is not among it.
+    // validator_cli 7.0.2 on these profiles: a Patient entry with an
+    // unknown property still fills the patient slice (its one error is the
+    // property), and so does a Bundle entry whose first entry is a Patient
+    // (validateResource tries the first entry of a Bundle), whether or not
+    // a later entry in it has an unknown property.
+    Map<String, dynamic> withPatient(Map<String, dynamic> patient) {
+      final b = bundle(two);
+      (b['entry'] as List<Map<String, dynamic>>)[0] = {'resource': patient};
+      return b;
+    }
+
+    final patientSlice = contains("Slice 'Bundle.entry:patient'");
+    test('a parser error does not stop a resource conforming', () async {
+      final r = await validate(
+        withPatient({'resourceType': 'Patient', 'active': true, 'bogus': 1}),
+      );
+      expect(errors(r), isNot(contains(patientSlice)));
+      expect(errors(r), contains(contains('bogus')));
+    });
+    test("a Bundle conforms by its first entry, as HL7's does", () async {
+      for (final later in [
+        {'resourceType': 'Patient', 'active': true},
+        {'resourceType': 'Patient', 'active': true, 'bogus': 1},
+      ]) {
+        final r = await validate(
+          withPatient({
+            'resourceType': 'Bundle',
+            'type': 'collection',
+            'entry': [
+              {
+                'resource': {'resourceType': 'Patient', 'active': true},
+              },
+              {'resource': later},
+            ],
+          }),
+        );
+        expect(errors(r), isNot(contains(patientSlice)));
+      }
+    });
+  });
+  group("a slice's children where the snapshot's ids are wrong", () {
+    // colonoscopyreport.no#0.7.4's GastronetBundle snapshot gives each
+    // Bundle.entry slice's children the unsliced element's ids
+    // (`Bundle.entry.fullUrl` after `Bundle.entry:Colonoscopy`). HL7's
+    // ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2) finds a
+    // snapshot element's children by place, the elements after it one
+    // step inside its path, so HL7's validator reads them as the slice's
+    // and reports nothing of the entry's fullUrl (fhir-test-cases
+    // no.gastronet, outcomes/java).
+    const url = 'http://example.org/StructureDefinition/wrong-slice-ids';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Bundle.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final entryAt = elements.indexWhere((e) => e['id'] == 'Bundle.entry');
+    final entryEnd = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Bundle.entry'),
+      entryAt + 1,
+    );
+    final entry = elements[entryAt];
+    final inside = elements.sublist(entryAt + 1, entryEnd);
+    entry['slicing'] = {
+      'discriminator': [
+        {'type': 'exists', 'path': 'resource'},
+      ],
+      'rules': 'open',
+    };
+    final slice = [
+      {...entry, 'id': 'Bundle.entry:held', 'sliceName': 'held'}
+        ..remove('slicing'),
+      for (final e in inside)
+        if (e['id'] == 'Bundle.entry.resource')
+          {...e, 'id': 'Bundle.entry:held.resource', 'min': 1}
+        else
+          // The unsliced element's id, as in GastronetBundle.
+          {...e},
+    ];
+    elements.insertAll(entryEnd, slice);
+    cache.see(
+      JsonNode.resource(
+        {
+          ...base,
+          'id': 'wrong-slice-ids',
+          'url': url,
+          'name': 'WrongSliceIds',
+          'derivation': 'constraint',
+          'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+          'snapshot': {'element': elements},
+        }..remove('differential'),
+      ),
+    );
+
+    test("an entry in the slice keeps the entry's elements", () async {
+      final r = await validate({
+        'resourceType': 'Bundle',
+        'meta': {
+          'profile': [url],
+        },
+        'type': 'collection',
+        'entry': [
+          {
+            'fullUrl': 'urn:uuid:b7b795c0-9343-41b4-910b-361c93d5497c',
+            'resource': {'resourceType': 'Patient', 'active': true},
+          },
+        ],
+      });
+      expect(errors(r), isEmpty);
     });
   });
 }
