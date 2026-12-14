@@ -1658,7 +1658,7 @@ class _Walker {
     if (codes.length == 1) return codes.first;
     // A profile that narrows a resource element to more than one type
     // (Bundle.entry.resource to Practitioner or PractitionerRole): the
-    // value is read as a resource, of its own type. HL7's
+    // value is a resource, read as its own type ([_contains]). HL7's
     // checkChildByDefinition (org.hl7.fhir.core 7.0.2): with more than one
     // type, `else if (ei.getElement().isResource()) { type =
     // ei.getElement().fhirType(); }`.
@@ -2798,13 +2798,7 @@ class _Walker {
           }
         }
       } else if (_isResourceType(type)) {
-        // HL7's validateContains asks the policy first: ignored, or only
-        // its type checked, the resource is not validated.
-        await resource(
-          item,
-          parseOnly: containedPolicy != ContainedPolicy.checkValid,
-          held: _Held.of(element),
-        );
+        final held = await _contains(item, element, definitions);
         // A profile that spells out children of the element holding the
         // resource (Patient.contained.name) checks them too: HL7's
         // checkChildByDefinition, after validateContains, calls
@@ -2820,7 +2814,7 @@ class _Walker {
         // lookup): measured, a missing last profile gives only "Unknown
         // profile", a missing first one does not stop it.
         if (definitions.childrenOfId(idOf(element)).isNotEmpty &&
-            await _lastTypeProfileFound(element, type)) {
+            await _lastTypeProfileFound(element, held)) {
           // HL7 walks it in a context for the held resource (forContained,
           // forEntry), whose internal references are the resource's.
           await (_againstParentDefinitions()
@@ -2875,6 +2869,280 @@ class _Walker {
         await _bindCoded(definitions, element, type, item);
       }
     }
+  }
+
+  /// Resource [item], held in [element] (contained, a Bundle entry, a
+  /// parameter), checked as HL7's checkChildByDefinition and
+  /// validateContains check it (InstanceValidator.java, org.hl7.fhir.core
+  /// 7.0.2): its type against the types [element] allows, then the
+  /// resource against the profiles its type names, or its own definition.
+  /// Returns the type it is read as.
+  Future<String> _contains(
+    ObjectNode item,
+    ElementNode element,
+    Definitions definitions,
+  ) async {
+    final held = _Held.of(element);
+    final types = element.types;
+    // Element.getType() and fhirType() of a resource with no resourceType
+    // give Resource: measured with validator_cli 7.0.2, which reports such
+    // an entry of a Practitioner-or-PractitionerRole element as of type
+    // Resource.
+    final name = switch (_property(item, 'resourceType')) {
+      final String t => t,
+      _ => 'Resource',
+    };
+    final structure = _does(InstanceCheck.structure);
+    // checkChildByDefinition, one type: a value not of that type, unless it
+    // is abstract (EXTENSION_PROF_TYPE, Messages.properties).
+    if (structure &&
+        types.length == 1 &&
+        types.single.code != name &&
+        !await _isAbstract(types.single.code)) {
+      results.addResult(
+        item,
+        "The Profile '${definitions.url}' definition allows for the type "
+        '${types.single.code} but found type $name',
+        Severity.error,
+      );
+    }
+    await _containsValid(item, types, name, held);
+    // checkChildByDefinition, more than one type: the type read is looked
+    // up among them (getProfileForType; VALIDATION_VAL_NOTYPE).
+    if (structure &&
+        types.length > 1 &&
+        !await _typeAmong(name, types.map((t) => t.code))) {
+      results.addResult(item, 'Unknown type $name', Severity.error);
+    }
+    return name;
+  }
+
+  /// HL7's validateContains for [item] of type [name], held as [held] in an
+  /// element of [types]: the policy (ignore, checkType, checkValid); the
+  /// first type that is Resource or [name] (BUNDLE_BUNDLE_ENTRY_TYPE when
+  /// none is); whether [name] fits it (isValidResourceType, else
+  /// BUNDLE_BUNDLE_ENTRY_TYPE2 or TYPE3); then the resource checked against
+  /// the type's one profile, its own definition, or one of several
+  /// profiles. HL7's parser reads the resource whatever is checked.
+  Future<void> _containsValid(
+    ObjectNode item,
+    List<ElementType> types,
+    String name,
+    _Held held,
+  ) async {
+    final structure = _does(InstanceCheck.structure);
+    Future<void> readOnly() => resource(item, parseOnly: true, held: held);
+    if (containedPolicy == ContainedPolicy.ignore) return readOnly();
+    final typeFor = types.firstWhereOrNull(
+      (t) => t.code == 'Resource' || t.code == name,
+    );
+    if (typeFor == null) {
+      await readOnly();
+      if (structure) {
+        results.addResult(
+          item,
+          "The type '$name' is not valid - no resources allowed here "
+          '(allowed = ${types.map((t) => t.code).join(', ')})',
+          Severity.error,
+        );
+      }
+      return;
+    }
+    if (!await _validResourceType(name, typeFor)) {
+      await readOnly();
+      if (!structure) return;
+      final allowed = <String>[];
+      for (final profile in typeFor.profiles) {
+        final sd = await cache.getStructureDefinition(profile);
+        final type = sd?.getChildByName('type')?.primitiveValue;
+        if (type != null && !allowed.contains(type)) allowed.add(type);
+      }
+      // As HL7 formats them (Messages.properties): Bundle_BUNDLE_Entry_Type2
+      // is given two of its three arguments, so its {2} is printed as it
+      // stands; Type3 is plural on the count, its list a Java List's
+      // toString.
+      results.addResult(
+        item,
+        allowed.length == 1
+            ? "The type '$name' is not valid - must be ${allowed.single} "
+                '(allowed = {2})'
+            : "The type '$name' is not valid - must be one of "
+                '${allowed.length} types: [${allowed.join(', ')}]',
+        Severity.error,
+      );
+      return;
+    }
+    if (containedPolicy != ContainedPolicy.checkValid) return readOnly();
+    final profiles = typeFor.profiles;
+    if (profiles.isEmpty) return resource(item, held: held);
+    if (profiles.length == 1) {
+      final sd = await cache.getStructureDefinition(profiles.single);
+      if (sd != null) {
+        return resource(item, structureDefinition: sd, held: held);
+      }
+      await readOnly();
+      if (structure) {
+        // Bundle_BUNDLE_Entry_NoProfile_EXPL (Messages.properties) names
+        // its argument {0} twice, and HL7 passes the holder's name there.
+        results.addResult(
+          item,
+          'Specified profile ${profiles.single} not found for '
+          "${held.human} resource of type '${held.human}'",
+          Severity.error,
+        );
+      }
+      return;
+    }
+    // It has to conform to one of them: each is tried; what a profile
+    // found is reported only when none holds.
+    final good = <String>[];
+    final bad = <String, ValidationResults>{};
+    for (final profile in profiles) {
+      final sd = await cache.getStructureDefinition(profile);
+      if (sd == null) {
+        if (structure) {
+          // Bundle_BUNDLE_Entry_NoProfile_TYPE.
+          results.addResult(
+            item,
+            "No profile found for ${held.human} resource of type '$profile'",
+            Severity.error,
+          );
+        }
+        continue;
+      }
+      final scratch = ValidationResults();
+      await _scratch(
+        scratch,
+      ).resource(item, structureDefinition: sd, held: held);
+      if (scratch.hasErrors) {
+        bad[profile] = scratch;
+      } else {
+        good.add(profile);
+      }
+    }
+    await readOnly();
+    if (!structure) return;
+    if (good.isEmpty) {
+      results.addResult(
+        item,
+        'The ${held.human} resource did not match any of the allowed '
+        'profiles (Type ${typeFor.code}: ${profiles.join(', ')})',
+        Severity.error,
+      );
+      bad.forEach((profile, found) {
+        final errors = [
+          for (final r in found.results)
+            if (r.severity == Severity.error) r.diagnostics,
+        ];
+        // summariseErrors: joined with ", ", the last with " and ".
+        final summary =
+            errors.length < 2
+                ? errors.join()
+                : '${errors.sublist(0, errors.length - 1).join(', ')} and '
+                    '${errors.last}';
+        results.addResult(
+          item,
+          'The ${held.human} resource did not match the profile $profile '
+          'because: $summary',
+          Severity.information,
+        );
+      });
+    } else if (good.length > 1) {
+      results.addResult(
+        item,
+        'The ${held.human} resource matched more than one of the allowed '
+        'profiles (${good.join(', ')})',
+        Severity.information,
+      );
+    }
+  }
+
+  /// A walker that reports into [into], sharing what this one knows.
+  _Walker _scratch(ValidationResults into) =>
+      _Walker(
+          model,
+          cache,
+          root,
+          into,
+          checks,
+          allowExamples: allowExamples,
+          allowComments: allowComments,
+          containedPolicy: containedPolicy,
+          parsedTo: ValidationResults(),
+        )
+        .._reportsWriting = false
+        .._types.addAll(_types)
+        .._extensionDefinitions.addAll(_extensionDefinitions)
+        .._valueSets.addAll(_valueSets)
+        .._sliceTests = _sliceTests
+        .._engines = _engines
+        .._logical = _logical
+        .._parentOf = _parentOf
+        .._elementOf = _elementOf
+        .._definedBy = _definedBy
+        .._internalRefs = _internalRefs
+        .._walkedAgainst = _walkedAgainst
+        .._unknownType = _unknownType
+        .._resources = _resources;
+
+  /// Whether the StructureDefinition of type [code] is abstract (HL7's
+  /// isAbstractType).
+  Future<bool> _isAbstract(String code) async =>
+      (await cache.getStructureDefinition(
+        typeCodeCanonical(code),
+      ))?.getChildByName('abstract')?.primitiveValue ==
+      'true';
+
+  /// HL7's isValidResourceType: [name] fits [type] when it is Resource with
+  /// no profile, is [name], or is Resource naming a profile whose url or
+  /// type is that of [name] or a type it derives from.
+  Future<bool> _validResourceType(String name, ElementType type) async {
+    if (type.code == 'Resource' && type.profiles.isEmpty) return true;
+    if (type.code == name) return true;
+    if (type.code != 'Resource') return false;
+    final profiled = [
+      for (final p in type.profiles)
+        if (await cache.getStructureDefinition(p) case final FhirNode sd) sd,
+    ];
+    var sdt = await cache.getStructureDefinition(typeCodeCanonical(name));
+    final seen = <String>{};
+    while (sdt != null) {
+      final url = sdt.getChildByName('url')?.primitiveValue;
+      final sdtType = sdt.getChildByName('type')?.primitiveValue;
+      if (url == null || !seen.add(url)) break;
+      for (final sd in profiled) {
+        if (sd.getChildByName('url')?.primitiveValue == url) return true;
+        if (sd.getChildByName('type')?.primitiveValue == sdtType) return true;
+      }
+      final base = sdt.getChildByName('baseDefinition')?.primitiveValue;
+      sdt = base == null ? null : await cache.getStructureDefinition(base);
+    }
+    return false;
+  }
+
+  /// HL7's getProfileForType found something: [type] is the type of one of
+  /// [codes] (with a snapshot), or derives from an abstract one of them.
+  Future<bool> _typeAmong(String type, Iterable<String> codes) async {
+    for (final code in codes) {
+      final sd = await cache.getStructureDefinition(typeCodeCanonical(code));
+      if (sd == null) continue;
+      final url = sd.getChildByName('url')?.primitiveValue;
+      final sdType = sd.getChildByName('type')?.primitiveValue;
+      if ((sdType == type || url == type) &&
+          sd.getChildByName('snapshot') != null) {
+        return true;
+      }
+      if (sd.getChildByName('abstract')?.primitiveValue != 'true') continue;
+      var tt = await cache.getStructureDefinition(typeCodeCanonical(type));
+      final seen = <String>{};
+      while (tt != null) {
+        final base = tt.getChildByName('baseDefinition')?.primitiveValue;
+        if (base == null || !seen.add(base)) break;
+        if (base.split('|').first == url) return true;
+        tt = await cache.getStructureDefinition(base);
+      }
+    }
+    return false;
   }
 
   /// The profiles ElementDefinition.type gives for [type] on [element], as
@@ -4801,6 +5069,14 @@ enum _Held {
 
   /// How a value of [element] (a resource) is held, by the element's base
   /// path.
+  /// HL7's SpecialElement.toHuman.
+  String get human => switch (this) {
+    contained => 'contained',
+    entry => 'entry',
+    parameter => 'parameter',
+    _ => '??',
+  };
+
   static _Held of(ElementNode element) {
     final path =
         element.node

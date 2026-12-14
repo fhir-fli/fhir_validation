@@ -1090,18 +1090,134 @@ void main() {
       );
       expect(errors(r), isEmpty);
     });
-    test('and still checked as that type', () async {
+  });
+
+  group('a resource held where a profile names its types', () {
+    // HL7's checkChildByDefinition and validateContains
+    // (InstanceValidator.java, org.hl7.fhir.core 7.0.2), each message as
+    // validator_cli 7.0.2 gives it for the same profile and Bundle.
+    const one = 'http://example.org/StructureDefinition/entry-practitioner';
+    const two = 'http://example.org/StructureDefinition/entry-two';
+    const profiled = 'http://example.org/StructureDefinition/entry-profiled';
+    const practA = 'http://example.org/StructureDefinition/practitioner-a';
+    Map<String, dynamic> narrowing(String url, List<Object> types) => {
+      'resourceType': 'StructureDefinition',
+      'url': url,
+      'name': url.split('/').last.replaceAll('-', ''),
+      'status': 'draft',
+      'kind': 'resource',
+      'abstract': false,
+      'type': 'Bundle',
+      'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Bundle',
+      'derivation': 'constraint',
+      'differential': {
+        'element': [
+          {
+            'id': 'Bundle.entry.resource',
+            'path': 'Bundle.entry.resource',
+            'type': types,
+          },
+        ],
+      },
+    };
+    for (final sd in [
+      narrowing(one, [
+        {'code': 'Practitioner'},
+      ]),
+      narrowing(two, [
+        {'code': 'Practitioner'},
+        {'code': 'PractitionerRole'},
+      ]),
+      narrowing(profiled, [
+        {
+          'code': 'Practitioner',
+          'profile': [practA],
+        },
+        {'code': 'PractitionerRole'},
+      ]),
+      {
+        'resourceType': 'StructureDefinition',
+        'url': practA,
+        'name': 'PractitionerA',
+        'status': 'draft',
+        'kind': 'resource',
+        'abstract': false,
+        'type': 'Practitioner',
+        'baseDefinition':
+            'http://hl7.org/fhir/StructureDefinition/Practitioner',
+        'derivation': 'constraint',
+        'differential': {
+          'element': [
+            {
+              'id': 'Practitioner.gender',
+              'path': 'Practitioner.gender',
+              'min': 1,
+            },
+          ],
+        },
+      },
+    ]) {
+      cache.see(JsonNode.resource(sd));
+    }
+    Map<String, dynamic> holding(String url, Map<String, dynamic> resource) => {
+      'resourceType': 'Bundle',
+      'meta': {
+        'profile': [url],
+      },
+      'type': 'collection',
+      'entry': [
+        {'resource': resource},
+      ],
+    };
+    final observation = {
+      'resourceType': 'Observation',
+      'status': 'final',
+      'code': {'text': 'x'},
+    };
+
+    const at = 'Bundle.entry[0].resource';
+    String notAllowed(String allowed) =>
+        "$at: The type 'Observation' is not valid - no resources allowed "
+        'here (allowed = $allowed)';
+
+    const wrongType =
+        "$at: The Profile '$one' definition allows for the type Practitioner "
+        'but found type Observation';
+    const noGender =
+        '$at: Practitioner.gender: minimum required = 1, but only found 0 '
+        '(from $practA)';
+
+    test('a type none of several allows', () async {
+      final r = await validate(holding(two, observation));
+      expect(errors(r), [
+        notAllowed('Practitioner, PractitionerRole'),
+        '$at: Unknown type Observation',
+      ]);
+    });
+    test('a type the one type is not', () async {
+      final r = await validate(holding(one, observation));
+      expect(errors(r), [
+        wrongType,
+        notAllowed('Practitioner'),
+      ]);
+    });
+    test('the profile an allowed type names', () async {
       final r = await validate(
-        bundle([
-          {'resourceType': 'Patient'},
-          {'resourceType': 'Practitioner', 'nonsense': 1},
-        ]),
+        holding(profiled, {'resourceType': 'Practitioner'}),
       );
+      expect(errors(r), [
+        noGender,
+      ]);
       expect(
-        errors(r),
-        contains(
-          contains('Bundle.entry[1].resource.nonsense: Element not found'),
+        errors(
+          await validate(
+            holding(profiled, {
+              'resourceType': 'Practitioner',
+              'gender': 'male',
+            }),
+          ),
         ),
+        isEmpty,
       );
     });
   });
