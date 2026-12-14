@@ -1744,6 +1744,15 @@ void main() {
         definitions.byId['A.b']?.node,
         same(definitions.ordered[1].node),
       );
+      // In the definition's order (ofType's choice lookup takes the
+      // first match from it).
+      expect(definitions.byId.keys, [
+        'A',
+        'A.b',
+        'A:s',
+        'A:s.b.x',
+        'A:s.c',
+      ]);
     });
   });
   group('slices whose code elements repeat one id', () {

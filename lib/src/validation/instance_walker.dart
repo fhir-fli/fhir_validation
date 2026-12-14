@@ -108,16 +108,18 @@ class Definitions {
           in snapshot.isNotEmpty ? snapshot : elementsOf('differential'))
         ElementNode(e),
     ];
+    // The first element with each id, as getChildMap's contentReference
+    // loop finds it, in the definition's order.
+    final byId = <String, ElementNode>{};
+    for (final e in all) {
+      if (e.node.getChildByName('id')?.primitiveValue case final String id) {
+        byId.putIfAbsent(id, () => e);
+      }
+    }
     return Definitions(
       extractElements(structureDefinition),
       structureDefinitionUrl(structureDefinition),
-      // The first element with each id, as getChildMap's
-      // contentReference loop finds it.
-      byId: {
-        for (final e in all.reversed)
-          if (e.node.getChildByName('id')?.primitiveValue case final String id)
-            id: e,
-      },
+      byId: byId,
       ordered: all,
       hasSnapshot: snapshot.isNotEmpty,
     );

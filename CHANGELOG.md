@@ -26,7 +26,8 @@
   A's code children on the component in slice A only, in either order
   of the components, though getChildMap caches children by id. An id
   looked up as such (a contentReference) gives the first element with
-  it, as getChildMap's contentReference loop does; it gave the last.
+  it, as getChildMap's contentReference loop does; before, it gave the
+  last.
 - A problem HL7's JSON parser reports is reported once at its node, not
   once per definition the node is walked against: an unknown property,
   or an object where a simple value belongs, in a resource claiming a
@@ -42,11 +43,11 @@
   from its terminology server (unknown Norwegian SNOMED codes and a
   wrong display, in the Procedure and the Observations), and 4 are
   profile matches it could not find. With no terminology server,
-  validator_cli 7.0.2 reports 4, none of which we report, two of them in
-  the Procedure: a NullFlavor code system version it cannot find, and
+  validator_cli 7.0.2 reports 4 errors, none of which we report: in the
+  Procedure, a NullFlavor code system version it cannot find, and
   NullFlavor#NA not in a required value set; the Colonoscopy slice not
-  found;
-  and two MedicationStatements in a slice that allows none. Our check
+  found; and one error for the two MedicationStatements in a slice that
+  allows none. Our check
   of those two against the slice's profile fails on their SNOMED codes,
   judged against its value set locally (a debug print of the check).
   No other row changes. R4B and R5 unchanged.
