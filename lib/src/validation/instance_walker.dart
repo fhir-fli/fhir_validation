@@ -86,9 +86,11 @@ class Definitions {
         // measurement: on a profile built that way, validator_cli 7.0.2
         // checks a value in one slice against that slice's code children
         // only, in either order of the values. getChildMap's cache, keyed
-        // by id, would predict the other result; why HL7 does not show it
-        // is unknown. By id (a contentReference), the first element, as
-        // getChildMap's contentReference loop takes it.
+        // by id, would predict the other result; why HL7's walk does not
+        // show it is unknown. A discriminator read through such an element
+        // does show it (SliceTests in slicing.dart, also measured). By id
+        // (a contentReference), the first element, as getChildMap's
+        // contentReference loop takes it.
         _childrenOf[ordered[i]] = children;
         _childrenById.putIfAbsent(idOf(ordered[i]), () => children);
       }

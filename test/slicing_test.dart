@@ -1894,6 +1894,725 @@ void main() {
       });
     }
   });
+
+  group('a discriminator read through elements that repeat one id', () {
+    // As colonoscopyreport.no#0.7.4 KRGLesion: component sliced by value at
+    // code.coding; each slice's code carries the unsliced
+    // Observation.component.code id, and has its own coding slice with a
+    // patternCoding. HL7's getChildMap (org.hl7.fhir.core 7.0.2
+    // ProfileUtilities lines 515-600) keeps an element's children by id
+    // for the run, so slice B reads slice A's coding pattern. Built the
+    // same way on R4's Observation and run with validator_cli 7.0.2, whose
+    // output was: for a component coded as A, one error, Element matches
+    // more than one slice - A, B; for one coded as B, no error and the
+    // information that it matches no known slice.
+    const url =
+        'http://example.org/StructureDefinition/repeated-code-id-discriminator';
+    const system = 'http://example.org/cs';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Observation.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Observation.component');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Observation.component'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final component = elements.sublist(at, end);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'value', 'path': 'code.coding'},
+        ],
+        'rules': 'open',
+      },
+    };
+    Map<String, dynamic> coding(String name, String? slice) => {
+      'id':
+          'Observation.component:$name.code.coding'
+          '${slice == null ? '' : ':$slice'}',
+      'path': 'Observation.component.code.coding',
+      if (slice != null) 'sliceName': slice,
+      'short': 'coding',
+      'definition': 'coding',
+      'min': 1,
+      'max': slice == null ? '*' : '1',
+      'base': {'path': 'CodeableConcept.coding', 'min': 0, 'max': '*'},
+      'type': [
+        {'code': 'Coding'},
+      ],
+    };
+    List<Map<String, dynamic>> slice(String name, String code) => [
+      for (final e in component)
+        if (e['id'] == 'Observation.component')
+          {...e, 'id': 'Observation.component:$name', 'sliceName': name}
+        else if (e['id'] == 'Observation.component.code') ...[
+          e,
+          {
+            ...coding(name, null),
+            'slicing': {
+              'discriminator': [
+                {'type': 'value', 'path': r'$this'},
+              ],
+              'rules': 'open',
+            },
+          },
+          {
+            ...coding(name, 's'),
+            'patternCoding': {'system': system, 'code': code},
+          },
+        ] else
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Observation.component',
+              'Observation.component:$name',
+            ),
+          },
+    ];
+    elements.insertAll(end, [...slice('A', 'a'), ...slice('B', 'b')]);
+    cache.see(
+      JsonNode.resource(
+        {
+            ...base,
+            'id': 'repeated-code-id-discriminator',
+            'url': url,
+            'name': 'RepeatedCodeIdDiscriminator',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Observation',
+            'snapshot': {'element': elements},
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+    Map<String, dynamic> observation(String code) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [url],
+      },
+      'status': 'final',
+      'code': {'text': 'x'},
+      'component': [
+        {
+          'code': {
+            'coding': [
+              {'system': system, 'code': code},
+            ],
+          },
+          'valueString': 'v',
+        },
+      ],
+    };
+
+    test("coded as A: B reads A's pattern, so both match", () async {
+      final r = await validate(observation('a'));
+      const both =
+          'Observation.component[0]: Profile $url, Element matches more '
+          'than one slice - A, B';
+      expect(errors(r), [both]);
+    });
+
+    test("coded as B: B reads A's pattern, so none matches", () async {
+      final r = await validate(observation('b'));
+      expect(errors(r), isEmpty);
+      expect(
+        issues(r, 'information'),
+        contains(
+          startsWith(
+            'Observation.component[0]: This element does not match any known '
+            'slice defined in the profile $url',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('an extension discriminator read through elements that repeat '
+      'one id', () {
+    // As the group before, with component sliced by value at
+    // code.extension('url').value: each slice's code (the id repeated)
+    // holds its own slice of that extension, its value fixed. HL7 finds
+    // the extension slice among the code's children with types chased
+    // (getChildMap with chaseTypes, org.hl7.fhir.core 7.0.2
+    // FHIRPathEngine lines 7586-7604), kept by id like the others. Built
+    // the same way on R4's Observation and run with validator_cli 7.0.2,
+    // whose output was: for a component whose extension holds a, one
+    // error, Element matches more than one slice - A, B; for one holding
+    // b, no error and the information that it matches no known slice.
+    const url =
+        'http://example.org/StructureDefinition/repeated-code-id-extension';
+    const ext = 'http://example.org/StructureDefinition/code-marker';
+    Map<String, dynamic> fixture(String type) =>
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-$type.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final extension = fixture('Extension');
+    cache.see(
+      JsonNode.resource(
+        {
+            ...extension,
+            'id': 'code-marker',
+            'url': ext,
+            'name': 'CodeMarker',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Extension',
+            'context': [
+              {'type': 'element', 'expression': 'Element'},
+            ],
+            'snapshot': {
+              'element': [
+                for (final e
+                    in (extension['snapshot'] as Map)['element'] as List)
+                  switch ((e as Map<String, dynamic>)['id']) {
+                    'Extension.url' => {...e, 'fixedUri': ext},
+                    'Extension.value[x]' => {
+                      ...e,
+                      'type': [
+                        {'code': 'string'},
+                      ],
+                    },
+                    'Extension.extension' => {...e, 'max': '0'},
+                    _ => e,
+                  },
+              ],
+            },
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+    final base = fixture('Observation');
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Observation.component');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Observation.component'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final component = elements.sublist(at, end);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'value', 'path': "code.extension('$ext').value"},
+        ],
+        'rules': 'open',
+      },
+    };
+    Map<String, dynamic> element(
+      String id,
+      String path,
+      String basePath, {
+      int min = 0,
+      String max = '*',
+    }) => {
+      'id': id,
+      'path': path,
+      'short': 'x',
+      'definition': 'x',
+      'min': min,
+      'max': max,
+      'base': {
+        'path': basePath,
+        'min': basePath == 'Extension.url' ? 1 : 0,
+        'max': basePath == 'Element.extension' ? '*' : '1',
+      },
+    };
+    List<Map<String, dynamic>> slice(String name, String value) {
+      final id = 'Observation.component:$name.code.extension';
+      const path = 'Observation.component.code.extension';
+      return [
+        for (final e in component)
+          if (e['id'] == 'Observation.component')
+            {...e, 'id': 'Observation.component:$name', 'sliceName': name}
+          else if (e['id'] == 'Observation.component.code') ...[
+            e,
+            {
+              ...element(id, path, 'Element.extension'),
+              'type': [
+                {'code': 'Extension'},
+              ],
+              'slicing': {
+                'discriminator': [
+                  {'type': 'value', 'path': 'url'},
+                ],
+                'rules': 'open',
+              },
+            },
+            {
+              ...element(
+                '$id:e',
+                path,
+                'Element.extension',
+                min: 1,
+                max: '1',
+              ),
+              'sliceName': 'e',
+              'type': [
+                {
+                  'code': 'Extension',
+                  'profile': [ext],
+                },
+              ],
+            },
+            {
+              ...element(
+                '$id:e.url',
+                '$path.url',
+                'Extension.url',
+                min: 1,
+                max: '1',
+              ),
+              'type': [
+                {'code': 'uri'},
+              ],
+              'fixedUri': ext,
+            },
+            {
+              ...element(
+                '$id:e.value[x]',
+                '$path.value[x]',
+                'Extension.value[x]',
+                min: 1,
+                max: '1',
+              ),
+              'type': [
+                {'code': 'string'},
+              ],
+              'fixedString': value,
+            },
+          ] else
+            {
+              ...e,
+              'id': (e['id'] as String).replaceFirst(
+                'Observation.component',
+                'Observation.component:$name',
+              ),
+            },
+      ];
+    }
+
+    elements.insertAll(end, [...slice('A', 'a'), ...slice('B', 'b')]);
+    cache.see(
+      JsonNode.resource(
+        {
+            ...base,
+            'id': 'repeated-code-id-extension',
+            'url': url,
+            'name': 'RepeatedCodeIdExtension',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Observation',
+            'snapshot': {'element': elements},
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+    Map<String, dynamic> observation(String value) => {
+      'resourceType': 'Observation',
+      'meta': {
+        'profile': [url],
+      },
+      'status': 'final',
+      'code': {'text': 'x'},
+      'component': [
+        {
+          'code': {
+            'extension': [
+              {'url': ext, 'valueString': value},
+            ],
+          },
+          'valueString': 'x',
+        },
+      ],
+    };
+
+    test("holding a: B reads A's value, so both match", () async {
+      final r = await validate(observation('a'));
+      const both =
+          'Observation.component[0]: Profile $url, Element matches more '
+          'than one slice - A, B';
+      expect(errors(r), [both]);
+    });
+
+    test("holding b: B reads A's value, so none matches", () async {
+      final r = await validate(observation('b'));
+      expect(errors(r), isEmpty);
+      expect(
+        issues(r, 'information'),
+        contains(
+          startsWith(
+            'Observation.component[0]: This element does not match any known '
+            'slice defined in the profile $url',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('a discriminator read through a contentReference that repeats an '
+      'id', () {
+    // Questionnaire.item sliced by value at item.linkId, slices A then B;
+    // each slice's item.item keeps the id Questionnaire.item.item. A's has
+    // only its contentReference; B's adds its own children, linkId fixed
+    // to b. getChildMap keeps nothing where it follows a contentReference
+    // (org.hl7.fhir.core 7.0.2 ProfileUtilities lines 524-550 return
+    // before the put at line 600), so B reads its own linkId. Built the
+    // same way on R4's Questionnaire and run with validator_cli 7.0.2,
+    // whose output for an item holding an item with linkId b was one
+    // error, for slice A alone (in Messages.properties wording
+    // Could_not_match_discriminator_for_slice_in_profile_one, its last
+    // argument the set of discriminators).
+    const url = 'http://example.org/StructureDefinition/repeated-item-id';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Questionnaire.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Questionnaire.item');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Questionnaire.item'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final item = elements.sublist(at, end);
+    Map<String, dynamic> byId(String id) =>
+        item.firstWhere((e) => e['id'] == id);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'value', 'path': 'item.linkId'},
+        ],
+        'rules': 'open',
+      },
+    };
+    List<Map<String, dynamic>> slice(String name, {String? linkId}) => [
+      for (final e in item)
+        if (e['id'] == 'Questionnaire.item')
+          {...e, 'id': 'Questionnaire.item:$name', 'sliceName': name}
+        else if (e['id'] == 'Questionnaire.item.item') ...[
+          e,
+          if (linkId != null)
+            for (final child in ['linkId', 'type'])
+              {
+                ...byId('Questionnaire.item.$child'),
+                'id': 'Questionnaire.item:$name.item.$child',
+                'path': 'Questionnaire.item.item.$child',
+                if (child == 'linkId') 'fixedString': linkId,
+              },
+        ] else if (!(e['path'] as String).startsWith(
+          'Questionnaire.item.item.',
+        ))
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Questionnaire.item',
+              'Questionnaire.item:$name',
+            ),
+          },
+    ];
+    elements.insertAll(end, [...slice('A'), ...slice('B', linkId: 'b')]);
+    cache.see(
+      JsonNode.resource(
+        {
+            ...base,
+            'id': 'repeated-item-id',
+            'url': url,
+            'name': 'RepeatedItemId',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Questionnaire',
+            'snapshot': {'element': elements},
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+
+    test('slice B reads its own linkId; slice A cannot be read', () async {
+      final r = await validate({
+        'resourceType': 'Questionnaire',
+        'meta': {
+          'profile': [url],
+        },
+        'status': 'draft',
+        'item': [
+          {
+            'linkId': 'x',
+            'type': 'group',
+            'item': [
+              {'linkId': 'b', 'type': 'display'},
+            ],
+          },
+        ],
+      });
+      const onlyA =
+          'Questionnaire.item[0]: Slicing cannot be evaluated: Could not '
+          'match discriminator (item.linkId) for slice Questionnaire.item:A '
+          'in profile $url - the discriminator [item.linkId] does not have '
+          'fixed value, binding or existence assertions';
+      expect(errors(r), [onlyA]);
+    });
+  });
+
+  group('an extension discriminator read through a contentReference that '
+      'repeats an id', () {
+    // As the group before, with Questionnaire.item sliced by value at
+    // item.extension('url').value: B's item.item (the id shared, its
+    // contentReference kept) holds its own slice of that extension, value
+    // fixed to b; A's has only its contentReference. The extension() step
+    // looks among the children with types chased (getChildMap with
+    // chaseTypes, org.hl7.fhir.core 7.0.2 FHIRPathEngine lines 7586-7604),
+    // which keeps nothing where it follows a contentReference. Built the
+    // same way on R4's Questionnaire and run with validator_cli 7.0.2,
+    // whose output for an item holding an item with that extension was
+    // one error, slicing that cannot be evaluated, for slice A alone:
+    // slice B read its own extension. HL7 words A's error as an extension
+    // not found in the profile (FHIRPATH_DISCRIMINATOR_CANT_FIND_EXTENSION);
+    // this validator does not yet, so the test checks that there is one
+    // such error and that slice B has none.
+    const url =
+        'http://example.org/StructureDefinition/repeated-item-id-extension';
+    const ext = 'http://example.org/StructureDefinition/item-marker';
+    Map<String, dynamic> fixture(String type) =>
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-$type.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final extension = fixture('Extension');
+    cache.see(
+      JsonNode.resource(
+        {
+            ...extension,
+            'id': 'item-marker',
+            'url': ext,
+            'name': 'ItemMarker',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Extension',
+            'context': [
+              {'type': 'element', 'expression': 'Element'},
+            ],
+            'snapshot': {
+              'element': [
+                for (final e
+                    in (extension['snapshot'] as Map)['element'] as List)
+                  switch ((e as Map<String, dynamic>)['id']) {
+                    'Extension.url' => {...e, 'fixedUri': ext},
+                    'Extension.value[x]' => {
+                      ...e,
+                      'type': [
+                        {'code': 'string'},
+                      ],
+                    },
+                    'Extension.extension' => {...e, 'max': '0'},
+                    _ => e,
+                  },
+              ],
+            },
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+    final base = fixture('Questionnaire');
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Questionnaire.item');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Questionnaire.item'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final item = elements.sublist(at, end);
+    Map<String, dynamic> byId(String id) =>
+        item.firstWhere((e) => e['id'] == id);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'value', 'path': "item.extension('$ext').value"},
+        ],
+        'rules': 'open',
+      },
+    };
+    Map<String, dynamic> element(
+      String id,
+      String path,
+      String basePath, {
+      int min = 0,
+      String max = '*',
+    }) => {
+      'id': id,
+      'path': path,
+      'short': 'x',
+      'definition': 'x',
+      'min': min,
+      'max': max,
+      'base': {
+        'path': basePath,
+        'min': basePath == 'Extension.url' ? 1 : 0,
+        'max': basePath == 'Element.extension' ? '*' : '1',
+      },
+    };
+    List<Map<String, dynamic>> own(String name, String value) {
+      final id = 'Questionnaire.item:$name.item.extension';
+      const path = 'Questionnaire.item.item.extension';
+      return [
+        {
+          ...element(id, path, 'Element.extension'),
+          'type': [
+            {'code': 'Extension'},
+          ],
+          'slicing': {
+            'discriminator': [
+              {'type': 'value', 'path': 'url'},
+            ],
+            'rules': 'open',
+          },
+        },
+        {
+          ...element('$id:e', path, 'Element.extension', min: 1, max: '1'),
+          'sliceName': 'e',
+          'type': [
+            {
+              'code': 'Extension',
+              'profile': [ext],
+            },
+          ],
+        },
+        {
+          ...element(
+            '$id:e.url',
+            '$path.url',
+            'Extension.url',
+            min: 1,
+            max: '1',
+          ),
+          'type': [
+            {'code': 'uri'},
+          ],
+          'fixedUri': ext,
+        },
+        {
+          ...element(
+            '$id:e.value[x]',
+            '$path.value[x]',
+            'Extension.value[x]',
+            min: 1,
+            max: '1',
+          ),
+          'type': [
+            {'code': 'string'},
+          ],
+          'fixedString': value,
+        },
+        for (final child in ['linkId', 'type'])
+          {
+            ...byId('Questionnaire.item.$child'),
+            'id': 'Questionnaire.item:$name.item.$child',
+            'path': 'Questionnaire.item.item.$child',
+          },
+      ];
+    }
+
+    List<Map<String, dynamic>> slice(String name, {String? value}) => [
+      for (final e in item)
+        if (e['id'] == 'Questionnaire.item')
+          {...e, 'id': 'Questionnaire.item:$name', 'sliceName': name}
+        else if (e['id'] == 'Questionnaire.item.item') ...[
+          e,
+          if (value != null) ...own(name, value),
+        ] else if (!(e['path'] as String).startsWith(
+          'Questionnaire.item.item.',
+        ))
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Questionnaire.item',
+              'Questionnaire.item:$name',
+            ),
+          },
+    ];
+    elements.insertAll(end, [...slice('A'), ...slice('B', value: 'b')]);
+    cache.see(
+      JsonNode.resource(
+        {
+            ...base,
+            'id': 'repeated-item-id-extension',
+            'url': url,
+            'name': 'RepeatedItemIdExtension',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Questionnaire',
+            'snapshot': {'element': elements},
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+
+    test('slice B reads its own extension; slice A cannot be read', () async {
+      final r = errors(
+        await validate({
+          'resourceType': 'Questionnaire',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'draft',
+          'item': [
+            {
+              'linkId': 'x',
+              'type': 'group',
+              'item': [
+                {
+                  'extension': [
+                    {'url': ext, 'valueString': 'b'},
+                  ],
+                  'linkId': 'b',
+                  'type': 'display',
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(r, [
+        startsWith('Questionnaire.item[0]: Slicing cannot be evaluated: '),
+      ]);
+      expect(r.single, isNot(contains('Questionnaire.item:B')));
+    });
+  });
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a

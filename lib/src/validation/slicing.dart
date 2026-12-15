@@ -131,6 +131,43 @@ class SliceTests {
 
   final Expando<Future<SliceTest>> _built = Expando('slice test');
 
+  // ProfileUtilities.getChildMap keeps what it finds for an element under
+  // the element's id (its path when it has none), one entry with types
+  // chased and one without, for the run (org.hl7.fhir.core 7.0.2,
+  // ProfileUtilities lines 516-518 and 600). Where a snapshot repeats an
+  // id, the first element looked up gives every other its children.
+  // Measured with validator_cli 7.0.2 on colonoscopyreport.no#0.7.4
+  // KRGLesion, whose component slices' code elements share the id
+  // Observation.component.code: discriminator code.coding then reads the
+  // first slice's (Morphology's) code.coding pattern for the slices that
+  // share it. A component coded as Morphology matched Morphology,
+  // TissueRemovingMethod, EndoscopicalRemoved and SentToPathologist (three
+  // "matches more than one slice" errors); one coded as
+  // TissueRemovingMethod or EndoscopicalRemoved matched no slice; one
+  // coded as Size (whose code has its own id) matched Size.
+  final Expando<Map<String, List<ElementNode>>> _childMaps = Expando(
+    'child map',
+  );
+  final Expando<Map<String, (Definitions, List<ElementNode>)>>
+  _childMapsChasing = Expando('child map chasing types');
+
+  /// getChildMap without chasing types, kept by id for the run. HL7 keeps
+  /// nothing for an element whose contentReference it follows (it returns
+  /// before keeping).
+  List<ElementNode> _childMapOnce(
+    Definitions definitions,
+    ElementNode element,
+  ) {
+    final kept = _childMaps[definitions.ordered] ??= {};
+    final id = idOf(element);
+    if (kept[id] case final children?) return children;
+    final children = _childMap(definitions, element);
+    if (children.isNotEmpty || element.contentReference == null) {
+      kept[id] = children;
+    }
+    return children;
+  }
+
   /// The test for [slice], one of [slices] of [slicer] in [definitions].
   Future<SliceTest> testFor(
     Definitions definitions,
@@ -267,8 +304,11 @@ class SliceTests {
     return ExpressionSliceTest(expression.toString(), profiles);
   }
 
-  /// Could_not_match_discriminator_for_slice_in_profile, its one and other
-  /// forms.
+  /// Could_not_match_discriminator_for_slice_in_profile (Messages.properties,
+  /// org.hl7.fhir.core 7.0.2, line 216), its one and other forms. Its last
+  /// argument is HL7's set of discriminators (InstanceValidator lines
+  /// 6563-6565), which Java prints in brackets also when it holds one, as
+  /// validator_cli 7.0.2 output shows.
   String _couldNotMatch(
     List<String> names,
     ElementNode slice,
@@ -277,7 +317,7 @@ class SliceTests {
       names.length == 1
           ? 'Could not match discriminator (${names.first}) for slice '
               '${idOf(slice)} in profile ${definitions.url} - the '
-              'discriminator ${names.first} does not have fixed value, '
+              'discriminator [${names.first}] does not have fixed value, '
               'binding or existence assertions'
           : 'Could not match any of the ${names.length} discriminators for '
               'slice ${idOf(slice)} in profile ${definitions.url} - None of '
@@ -454,7 +494,7 @@ class SliceTests {
     // itself sliced, so a sliced child gives its first slice
     // (evaluateDefinition: tailMatches(t, name) && !t.hasSlicing()).
     var definitions = at.definitions;
-    var children = _childMap(definitions, at.element);
+    var children = _childMapOnce(definitions, at.element);
     if (children.isEmpty) {
       final reference = at.element.contentReference;
       if (reference != null) {
@@ -464,7 +504,7 @@ class SliceTests {
       } else {
         definitions = await _structureByType(at.element, onlyType: onlyType);
         final root = rootOf(definitions);
-        children = root == null ? const [] : _childMap(definitions, root);
+        children = root == null ? const [] : _childMapOnce(definitions, root);
       }
     }
     for (final c in children) {
@@ -523,6 +563,22 @@ class SliceTests {
   /// children, else those of its type's profile or its type (Element when
   /// it has several types); null where HL7 throws.
   Future<(Definitions, List<ElementNode>)?> _childMapChasingTypes(
+    DefinitionAt at,
+  ) async {
+    final kept = _childMapsChasing[at.definitions.ordered] ??= {};
+    final id = idOf(at.element);
+    if (kept[id] case final children?) return children;
+    final children = await _childMapChasingTypesOf(at);
+    // Not kept where HL7 throws (null here) or follows a contentReference.
+    if (children != null &&
+        (at.element.contentReference == null ||
+            _childMap(at.definitions, at.element).isNotEmpty)) {
+      kept[id] = children;
+    }
+    return children;
+  }
+
+  Future<(Definitions, List<ElementNode>)?> _childMapChasingTypesOf(
     DefinitionAt at,
   ) async {
     final own = _childMap(at.definitions, at.element);
