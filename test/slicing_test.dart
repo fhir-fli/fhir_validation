@@ -3032,6 +3032,307 @@ void main() {
       expect(await slicing('unknown'), [unknown]);
     });
   });
+
+  group('a discriminator read step by step, as evaluateDefinition reads '
+      'it', () {
+    // Observation profiles built on R4's Observation, each run with
+    // validator_cli 7.0.2 (org.hl7.fhir.core 7.0.2 FHIRPathEngine lines
+    // 7532-7690); the expected errors are its output, with this test's
+    // profile urls. Each error names the profile the step before was in
+    // and the one the step is in, and ends with where the step starts.
+    const base = 'http://example.org/StructureDefinition';
+    Map<String, dynamic> fixture(String type) =>
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-$type.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final observation = fixture('Observation');
+    Map<String, dynamic> elementOf(String id) => Map<String, dynamic>.of(
+      ((observation['snapshot'] as Map)['element'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((e) => e['id'] == id),
+    );
+    void see(Map<String, dynamic> definition) => cache.see(
+      JsonNode.resource(
+        definition
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+    // A profile slicing [sliced] by [discriminator], with one slice A,
+    // and [extra] elements after it.
+    void profile(
+      String name,
+      String sliced,
+      String discriminator, {
+      List<Map<String, dynamic>> extra = const [],
+    }) {
+      final elements = [
+        for (final e
+            in (observation['snapshot'] as Map)['element'] as List) ...[
+          if ((e as Map<String, dynamic>)['id'] == sliced) ...[
+            {
+              ...e,
+              'slicing': {
+                'discriminator': [
+                  {'type': 'value', 'path': discriminator},
+                ],
+                'rules': 'open',
+              },
+            },
+            {...e, 'id': '$sliced:A', 'sliceName': 'A', 'min': 0},
+            ...extra,
+          ] else
+            e,
+        ],
+      ];
+      see({
+        ...observation,
+        'id': name,
+        'url': '$base/$name',
+        'name': name,
+        'derivation': 'constraint',
+        'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Observation',
+        'snapshot': {'element': elements},
+      });
+    }
+
+    Map<String, dynamic> componentCode(Map<String, dynamic> change) => {
+      ...elementOf('Observation.component.code'),
+      'id': 'Observation.component:A.code',
+      ...change,
+    };
+    profile(
+      'src-probe',
+      'Observation.component',
+      'code.coding.system.nonexistent',
+      extra: [
+        componentCode({
+          'patternCodeableConcept': {
+            'coding': [
+              {'system': 'urn:oid:1.2.3.4.5', 'code': 'a'},
+            ],
+          },
+        }),
+      ],
+    );
+    profile(
+      'res-probe',
+      'Observation.component',
+      'code.coding',
+      extra: [
+        componentCode({
+          'type': [
+            {
+              'code': 'CodeableConcept',
+              'profile': ['$base/nosuch'],
+            },
+          ],
+        }),
+      ],
+    );
+    for (final (name, discriminator) in [
+      ('resolve-probe', 'resolve().status'),
+      ('first-probe', 'first().reference'),
+      ('as-probe', 'as(Reference).reference'),
+    ]) {
+      profile(name, 'Observation.hasMember', discriminator);
+    }
+    // An extension whose value is a string; a CodeableConcept profile
+    // with a slice of it whose value has a pattern; component A's code
+    // typed by that profile.
+    const ext = '$base/ext-probe';
+    final extension = fixture('Extension');
+    final extensionElements = [
+      for (final e in (extension['snapshot'] as Map)['element'] as List)
+        switch ((e as Map<String, dynamic>)['id']) {
+          'Extension.url' => {...e, 'fixedUri': ext},
+          'Extension.value[x]' => {
+            ...e,
+            'type': [
+              {'code': 'string'},
+            ],
+          },
+          _ => e,
+        },
+    ];
+    see({
+      ...extension,
+      'id': 'ext-probe',
+      'url': ext,
+      'name': 'ExtProbe',
+      'derivation': 'constraint',
+      'baseDefinition': 'http://hl7.org/fhir/StructureDefinition/Extension',
+      'context': [
+        {'type': 'element', 'expression': 'Element'},
+      ],
+      'snapshot': {'element': extensionElements},
+    });
+    final concept = fixture('CodeableConcept');
+    see({
+      ...concept,
+      'id': 'cc-probe',
+      'url': '$base/cc-probe',
+      'name': 'CcProbe',
+      'derivation': 'constraint',
+      'baseDefinition':
+          'http://hl7.org/fhir/StructureDefinition/CodeableConcept',
+      'snapshot': {
+        'element': [
+          for (final e in (concept['snapshot'] as Map)['element'] as List)
+            if ((e as Map<String, dynamic>)['id'] ==
+                'CodeableConcept.extension') ...[
+              {
+                ...e,
+                'slicing': {
+                  'discriminator': [
+                    {'type': 'value', 'path': 'url'},
+                  ],
+                  'rules': 'open',
+                },
+              },
+              {
+                ...e,
+                'id': 'CodeableConcept.extension:foo',
+                'sliceName': 'foo',
+                'type': [
+                  {
+                    'code': 'Extension',
+                    'profile': [ext],
+                  },
+                ],
+              }..remove('slicing'),
+              for (final x in extensionElements.skip(1))
+                if ((x['path'] as String).split('.').length == 2)
+                  {
+                    ...x,
+                    'id':
+                        'CodeableConcept.extension:foo.'
+                        '${(x['id'] as String).substring(10)}',
+                    'path':
+                        'CodeableConcept.extension.'
+                        '${(x['path'] as String).substring(10)}',
+                    if (x['id'] == 'Extension.value[x]') 'patternString': 'x',
+                  },
+            ] else
+              e,
+        ],
+      },
+    });
+    profile(
+      'obs-probe',
+      'Observation.component',
+      "code.extension('$ext').value",
+      extra: [
+        componentCode({
+          'type': [
+            {
+              'code': 'CodeableConcept',
+              'profile': ['$base/cc-probe'],
+            },
+          ],
+        }),
+      ],
+    );
+
+    Future<List<String>> slicing(
+      String name,
+      Map<String, dynamic> body,
+    ) async => [
+      for (final e in errors(
+        await validate({
+          'resourceType': 'Observation',
+          'meta': {
+            'profile': ['$base/$name'],
+          },
+          'status': 'final',
+          'code': {'text': 'x'},
+          ...body,
+        }),
+      ))
+        if (e.contains('Slicing')) e,
+    ];
+    final component = {
+      'component': [
+        {
+          'code': {
+            'coding': [
+              {'system': 'urn:oid:1.2.3.4.5', 'code': 'a'},
+            ],
+          },
+        },
+      ],
+    };
+    final member = {
+      'hasMember': [
+        {'reference': 'Observation/1'},
+      ],
+    };
+
+    test('each step names the profile the step before was in', () async {
+      const notFound =
+          'Observation.component[0]: Slicing cannot be evaluated: Unable to '
+          "resolve discriminator in definitions: 'nonexistent' in profile "
+          "'http://hl7.org/fhir/StructureDefinition/CodeableConcept' on "
+          "element 'Coding.system', looking in profile "
+          "'http://hl7.org/fhir/StructureDefinition/Coding' (@char 20)";
+      expect(await slicing('src-probe', component), [notFound]);
+    });
+
+    test('a type profile not found is listed as Java lists it', () async {
+      const unresolved =
+          'Observation.component[0]: Slicing cannot be evaluated: Problem '
+          'with use of resolve() - profile [CanonicalType[$base/nosuch]] on '
+          'Observation.component:A.code could not be resolved (@char 6)';
+      expect(await slicing('res-probe', component), [unresolved]);
+    });
+
+    test('resolve() with three target profiles', () async {
+      const three =
+          'Observation.hasMember[0]: Slicing cannot be evaluated: Invalid '
+          'use of resolve() in discriminator - 3 possible target type '
+          'profiles on Observation.hasMember:A (can only be one) (@char 1)';
+      expect(await slicing('resolve-probe', member), [three]);
+    });
+
+    test('a function evaluateDefinition does not know', () async {
+      String invalid(String name) =>
+          'Observation.hasMember[0]: Slicing cannot be evaluated: Invalid '
+          'function name $name() in discriminator (@char 1)';
+      expect(await slicing('first-probe', member), [invalid('first')]);
+      expect(await slicing('as-probe', member), [invalid('as')]);
+    });
+
+    test(
+      "an extension slice with children is read in the step's profile",
+      () async {
+        // HL7 moves to the extension's own definition only when the slice
+        // has no children of its own; here it has, and the value's pattern
+        // is not where HL7 looks: no criterion, so the slice cannot be
+        // evaluated.
+        final r = await slicing('obs-probe', {
+          'component': [
+            {
+              'code': {
+                'extension': [
+                  {'url': ext, 'valueString': 'x'},
+                ],
+              },
+            },
+          ],
+        });
+        expect(r, [
+          startsWith(
+            'Observation.component[0]: Slicing cannot be evaluated: Could not '
+            "match discriminator (code.extension('$ext').value) for slice "
+            'Observation.component:A in profile $base/obs-probe',
+          ),
+        ]);
+      },
+    );
+  });
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a

@@ -27,20 +27,35 @@
   target's id, the target looked up in this profile or, for `url#id`,
   in the one named; a missing target, a type profile or type that
   cannot be found, and several type profiles are errors in HL7's words.
-  The next step of the discriminator goes on in the profile, as
-  evaluateDefinition does, not in the structure the children came from.
-  A name step that finds nothing is HL7's "Unable to resolve
-  discriminator in definitions", and the errors evaluateDefinition
-  raises end with HL7's place in the discriminator, "(@char N)". All
-  measured with validator_cli 7.0.2 on profiles built for each case. A
-  contentReference that leads back to itself is an error here; HL7
+  A contentReference that leads back to itself is an error here; HL7
   recurses until validator_cli dies with StackOverflowError.
+- FHIRPathEngine.evaluateDefinition is ported whole for discriminators:
+  each step goes on in the structure evaluateDefinition carries (the
+  profile, changed only where a name step fetches its type, resolve()
+  reaches a target, or an extension slice with no children of its own
+  is read in the extension's definition); resolve() with no type,
+  several types, a type that is not a Reference, several target
+  profiles or a target not found, ofType() with no type, a function
+  other than resolve(), extension() and ofType() (as() and first()
+  included), an extension() that finds no slice, and a name that finds
+  nothing are each HL7's error, ending with HL7's place in the
+  discriminator, "(@char N)"; a name that finds nothing names the
+  profile the step before was in and the one it looked in. ofType()
+  keeps the choice element, typed, as 7.0.2 does, and a profile
+  discriminator does not walk into Reference.reference. A Java list of
+  profiles prints as Java prints it, `[CanonicalType[url]]`. Measured
+  with validator_cli 7.0.2 on profiles built for each: a name that finds
+  nothing (at the third and fourth step), resolve() with three target
+  profiles, first() and as(), a type profile not found, and an
+  extension slice with children of its own. The other errors, ofType()
+  keeping the choice element, and Reference.reference follow the Java
+  source and are not measured.
 - "Could not match discriminator" with one discriminator prints it in
   brackets, as HL7 passes its set of discriminators.
 - HL7 validator suite (fhir-test-cases 876e36e): every step and count
   as in 0.13.27. One text changes: sdc-inv-1's two "Problem with use of
-  resolve()" slicing errors, which HL7 does not report, now end with
-  "(@char 1)".
+  resolve()" slicing errors, which HL7 does not report, now list the
+  profile as `[CanonicalType[...]]` and end with "(@char 1)".
 
 ## [0.13.27]
 

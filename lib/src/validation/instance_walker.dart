@@ -41,6 +41,7 @@ class Definitions {
     Map<String, ElementNode>? byId,
     List<ElementNode>? ordered,
     this.hasSnapshot = true,
+    this.baseDefinition,
   }) : byId = byId ?? const {},
        ordered = ordered ?? elements.values.toList() {
     for (final element in elements.values) {
@@ -124,8 +125,13 @@ class Definitions {
       byId: byId,
       ordered: all,
       hasSnapshot: snapshot.isNotEmpty,
+      baseDefinition:
+          structureDefinition.getChildByName('baseDefinition')?.primitiveValue,
     );
   }
+
+  /// The StructureDefinition's baseDefinition, where it was read from one.
+  final String? baseDefinition;
 
   /// Whether the elements are a snapshot's. A StructureDefinition with
   /// none (its generation failed) gives its differential's, which HL7
@@ -148,6 +154,7 @@ class Definitions {
     byId: byId,
     ordered: ordered,
     hasSnapshot: hasSnapshot,
+    baseDefinition: baseDefinition,
   );
 
   /// The canonical URL (with `|version`) the definitions came from.
