@@ -2626,8 +2626,7 @@ void main() {
     // Built on R4's Questionnaire and run with validator_cli 7.0.2, whose
     // output was one error: Slicing cannot be evaluated: Error in
     // discriminator at Questionnaire.item:A.item:z1: no children, no type
-    // (@char 6). This validator does not add HL7's position in the
-    // expression, so the test checks the rest.
+    // (@char 6), the place in item.linkId where linkId starts.
     const url = 'http://example.org/StructureDefinition/sliced-cref';
     final base =
         jsonDecode(
@@ -2723,7 +2722,7 @@ void main() {
       const noType =
           'Questionnaire.item[0]: Slicing cannot be evaluated: Error in '
           'discriminator at Questionnaire.item:A.item:z1: no children, no '
-          'type';
+          'type (@char 6)';
       expect(r, [noType]);
     });
   });
@@ -2742,7 +2741,6 @@ void main() {
     // children, no type (@char 6). Read by the Java, slice B reaches that
     // same message, and the two print as one. With z1 given an id of its
     // own, HL7 instead reported B's discriminator as not matched.
-    // This validator does not add HL7's position in the expression.
     const url = 'http://example.org/StructureDefinition/empty-cache-cref';
     final base =
         jsonDecode(
@@ -2841,7 +2839,8 @@ void main() {
       );
       const noType =
           'Questionnaire.item[0]: Slicing cannot be evaluated: Error in '
-          'discriminator at Questionnaire.item.item: no children, no type';
+          'discriminator at Questionnaire.item.item: no children, no type '
+          '(@char 6)';
       expect(r, [noType]);
     });
   });
@@ -2857,7 +2856,13 @@ void main() {
     // #Questionnaire.item.code (a Coding, no children of its own) and
     // discriminator item.system, HL7 read Coding.system and reported it
     // has no fixed value; with #Questionnaire.nope, that the name
-    // reference cannot be resolved.
+    // reference cannot be resolved, for a name step and for an extension()
+    // step alike. With the target's type made Timing and discriminator
+    // item.repeat.count, HL7 found Timing.repeat among Timing's children
+    // but looked for count in the profile, where Timing.repeat is not
+    // (evaluateDefinition passes the profile on), and found nothing; with
+    // the target's type a Coding whose profile is unknown, getChildMap
+    // threw.
     const url = 'http://example.org/StructureDefinition/cref-target';
     final base =
         jsonDecode(
@@ -2866,7 +2871,12 @@ void main() {
               ).readAsStringSync(),
             )
             as Map<String, dynamic>;
-    void profile(String name, String reference, String discriminator) {
+    void profile(
+      String name,
+      String reference,
+      String discriminator, {
+      Map<String, dynamic>? codeType,
+    }) {
       final elements = [
         for (final e in (base['snapshot'] as Map)['element'] as List)
           Map<String, dynamic>.of(e as Map<String, dynamic>),
@@ -2887,6 +2897,15 @@ void main() {
           'rules': 'open',
         },
       };
+      if (codeType != null) {
+        final code = elements.indexWhere(
+          (e) => e['id'] == 'Questionnaire.item.code',
+        );
+        elements[code] = {
+          ...elements[code],
+          'type': [codeType],
+        };
+      }
       elements.insertAll(end, [
         for (final e in item)
           if (e['id'] == 'Questionnaire.item')
@@ -2928,6 +2947,28 @@ void main() {
 
     profile('coding', '#Questionnaire.item.code', 'item.system');
     profile('missing', '#Questionnaire.nope', 'item.linkId');
+    profile(
+      'missing-extension',
+      '#Questionnaire.nope',
+      "item.extension('http://hl7.org/fhir/StructureDefinition/"
+          "questionnaire-hidden').value",
+    );
+    profile('cycle', '#Questionnaire.item:A.item', 'item.linkId');
+    profile(
+      'timing',
+      '#Questionnaire.item.code',
+      'item.repeat.count',
+      codeType: {'code': 'Timing'},
+    );
+    profile(
+      'unknown',
+      '#Questionnaire.item.code',
+      'item.system',
+      codeType: {
+        'code': 'Coding',
+        'profile': ['http://example.org/StructureDefinition/nosuch'],
+      },
+    );
     Future<List<String>> slicing(String name) async => [
       for (final e in errors(
         await validate({
@@ -2959,6 +3000,36 @@ void main() {
           'resolve name reference #Questionnaire.nope at path '
           'Questionnaire.item.item';
       expect(await slicing('missing'), [unresolved]);
+      expect(await slicing('missing-extension'), [unresolved]);
+    });
+
+    test(
+      "the step after goes on in the profile, not the target's type",
+      () async {
+        const notFound =
+            'Questionnaire.item[0]: Slicing cannot be evaluated: Unable to '
+            "resolve discriminator in definitions: 'count' in profile "
+            "'$url-timing' on element 'Timing.repeat', looking in profile "
+            "'$url-timing' (@char 13)";
+        expect(await slicing('timing'), [notFound]);
+      },
+    );
+
+    test('a reference to itself ends in an error', () async {
+      // HL7 follows it until its stack overflows: validator_cli 7.0.2
+      // died with StackOverflowError and wrote no output. This validator
+      // stops and says why, its own words.
+      expect(await slicing('cycle'), [
+        contains('leads back to itself'),
+      ]);
+    });
+
+    test("a target's type profile that cannot be found", () async {
+      const unknown =
+          'Questionnaire.item[0]: Slicing cannot be evaluated: No defined '
+          "children and unknown type profile 'Coding' on element "
+          "'Questionnaire.item.code'";
+      expect(await slicing('unknown'), [unknown]);
     });
   });
 }

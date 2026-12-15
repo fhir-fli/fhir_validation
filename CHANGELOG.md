@@ -19,20 +19,28 @@
   kept under the id of an element whose contentReference is followed,
   and what is kept under an id, an empty list too, is used before any
   contentReference is looked at.
-- A contentReference is followed only when the next snapshot element
-  does not walk into the element (getChildMap's walksIntoElement): a
-  slice of a contentReference element followed by another slice of it
-  has no children and no type, as validator_cli 7.0.2 reports it. A
-  followed contentReference gives its target's children with the
-  target's type chased when it has none of its own, kept under the
-  target's id; a target no element has is "Unable to resolve name
-  reference", as validator_cli 7.0.2 reports both. A cycle of
-  contentReferences with no children between them reaches nothing
-  (HL7 would recurse without end; not measured).
+- getChildMap is ported whole for discriminators: a contentReference is
+  followed only when the next snapshot element does not walk into the
+  element (a slice of a contentReference element followed by another
+  slice of it has no children and no type); a followed one gives its
+  target's children with the target's type chased, kept under the
+  target's id, the target looked up in this profile or, for `url#id`,
+  in the one named; a missing target, a type profile or type that
+  cannot be found, and several type profiles are errors in HL7's words.
+  The next step of the discriminator goes on in the profile, as
+  evaluateDefinition does, not in the structure the children came from.
+  A name step that finds nothing is HL7's "Unable to resolve
+  discriminator in definitions", and the errors evaluateDefinition
+  raises end with HL7's place in the discriminator, "(@char N)". All
+  measured with validator_cli 7.0.2 on profiles built for each case. A
+  contentReference that leads back to itself is an error here; HL7
+  recurses until validator_cli dies with StackOverflowError.
 - "Could not match discriminator" with one discriminator prints it in
   brackets, as HL7 passes its set of discriminators.
-- HL7 validator suite (fhir-test-cases 876e36e): every step and message
-  as in 0.13.27; the cases these change are not in it.
+- HL7 validator suite (fhir-test-cases 876e36e): every step and count
+  as in 0.13.27. One text changes: sdc-inv-1's two "Problem with use of
+  resolve()" slicing errors, which HL7 does not report, now end with
+  "(@char 1)".
 
 ## [0.13.27]
 
