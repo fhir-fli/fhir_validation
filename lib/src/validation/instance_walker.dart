@@ -631,7 +631,11 @@ class _Walker {
       }();
 
   /// The test for each slice, built once per run.
-  late SliceTests _sliceTests = SliceTests(definitionsAt);
+  late SliceTests _sliceTests = SliceTests(
+    definitionsAt,
+    () => _engine!,
+    () => model!.fhirVersion,
+  );
 
   /// The one FHIRPath engine of the run (validate_invariant.dart
   /// engineFor), shared by every walker of the run and made when a

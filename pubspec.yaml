@@ -19,7 +19,7 @@ dependencies:
   characters: ^1.4.0
   collection: ^1.19.1
   fhir_node: ^0.6.3
-  fhir_path: ^0.15.14
+  fhir_path: ^0.15.15
   http: ^1.6.0
   # Narrative, read for the references it makes (internal_references.dart).
   xml: '>=6.6.1 <8.0.0'

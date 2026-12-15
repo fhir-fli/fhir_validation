@@ -3036,7 +3036,8 @@ void main() {
   group('a discriminator read step by step, as evaluateDefinition reads '
       'it', () {
     // Observation profiles built on R4's Observation, each run with
-    // validator_cli 7.0.2 (org.hl7.fhir.core 7.0.2 FHIRPathEngine lines
+    // validator_cli 7.0.2, whose jar is built on org.hl7.fhir.core 7.0.10
+    // (FHIRPathEngine.evaluateDefinition, the same in core 7.0.2 at lines
     // 7532-7690); the expected errors are its output, with this test's
     // profile urls. Each error names the profile the step before was in
     // and the one the step is in, and ends with where the step starts.
@@ -3061,13 +3062,14 @@ void main() {
           ..remove('version'),
       ),
     );
-    // A profile slicing [sliced] by [discriminator], with one slice A,
-    // and [extra] elements after it.
+    // A profile slicing [sliced] by [discriminator], with one slice A
+    // (changed by [slice]), and [extra] elements after it.
     void profile(
       String name,
       String sliced,
       String discriminator, {
       List<Map<String, dynamic>> extra = const [],
+      Map<String, dynamic> slice = const {},
     }) {
       final elements = [
         for (final e
@@ -3082,7 +3084,7 @@ void main() {
                 'rules': 'open',
               },
             },
-            {...e, 'id': '$sliced:A', 'sliceName': 'A', 'min': 0},
+            {...e, 'id': '$sliced:A', 'sliceName': 'A', 'min': 0, ...slice},
             ...extra,
           ] else
             e,
@@ -3332,6 +3334,308 @@ void main() {
         ]);
       },
     );
+
+    // One profile per discriminator, slicing hasMember or component; the
+    // expected text is validator_cli's for the same profile.
+    Map<String, dynamic> componentValue(Map<String, dynamic> change) => {
+      ...elementOf('Observation.component.value[x]'),
+      'id': 'Observation.component:A.value[x]',
+      ...change,
+    };
+    const none = 'http://example.org/none';
+    final cases = <
+      (
+        String,
+        String,
+        String,
+        Map<String, dynamic>,
+        List<Map<String, dynamic>>,
+        String,
+      )
+    >[
+      (
+        'resolve() on an element with no type',
+        'Observation.hasMember',
+        'resolve().status',
+        {'type': <Object>[]},
+        [],
+        'Invalid use of resolve() in discriminator - no type on element '
+            'Observation.hasMember:A (@char 1)',
+      ),
+      (
+        'resolve() on an element of eleven types',
+        'Observation.component',
+        'value.resolve()',
+        {},
+        [],
+        'Invalid use of resolve() in discriminator - 11 possible types on '
+            'Observation.component.value[x] (can only be one) (@char 7)',
+      ),
+      (
+        'resolve() on a CodeableConcept',
+        'Observation.component',
+        'code.resolve()',
+        {},
+        [],
+        'Invalid use of resolve() in discriminator - type on '
+            'Observation.component.code is not Reference CodeableConcept) '
+            '(@char 6)',
+      ),
+      (
+        "resolve() whose target profile isn't found",
+        'Observation.hasMember',
+        'resolve().status',
+        {
+          'type': [
+            {
+              'code': 'Reference',
+              'targetProfile': ['$base/nosuch'],
+            },
+          ],
+        },
+        [],
+        'Problem with use of resolve() - profile '
+            '[CanonicalType[$base/nosuch]] on Observation.hasMember:A could '
+            'not be resolved (@char 1)',
+      ),
+      (
+        'resolve() after ofType() names the first type declared',
+        'Observation.component',
+        'value.ofType(string).resolve()',
+        {},
+        [componentValue({})],
+        'Invalid use of resolve() in discriminator - type on '
+            'Observation.component:A.value[x] is not Reference Quantity) '
+            '(@char 22)',
+      ),
+      (
+        'ofType() on an element with no type',
+        'Observation.component',
+        'value.ofType(string)',
+        {},
+        [
+          componentValue({'type': <Object>[]}),
+        ],
+        'Invalid use of ofType() in discriminator - no type on element '
+            'Observation.component:A.value[x] (@char 7)',
+      ),
+      (
+        'ofType() on a type with no code',
+        'Observation.component',
+        'value.ofType(string)',
+        {},
+        [
+          componentValue({
+            'type': [
+              {
+                'profile': ['$base/x'],
+              },
+            ],
+          }),
+        ],
+        'Invalid use of ofType() in discriminator - Type has no code on '
+            'Observation.component:A.value[x] (@char 7)',
+      ),
+      (
+        'extension() with no slice of that url',
+        'Observation.component',
+        "extension('http://example.org/none').value",
+        {},
+        [],
+        "Unable to resolve discriminator 'extension('$none').value' on "
+            "'Observation.component:A' found in the definitions because the "
+            "extension '$none' "
+            "wasn't found in the profile '$base/c-no-extension' (@char 1)",
+      ),
+      for (final (name, constant) in [
+        ('string', "'abc'"),
+        ('true', 'true'),
+        ('date', '@2020'),
+        ('empty', '{}'),
+        ('number', '1.display'),
+        ('variable', '%resource.status'),
+      ])
+        (
+          'a constant: $name',
+          'Observation.hasMember',
+          constant,
+          <String, dynamic>{},
+          <Map<String, dynamic>>[],
+          'Invalid expression syntax in discriminator (const) (@char 1)',
+        ),
+      (
+        'a signed number reaches nothing',
+        'Observation.hasMember',
+        '-1',
+        {},
+        [],
+        "Unable to resolve discriminator in definitions: '-1' in profile "
+            "'$base/c-signed' on element 'Observation.hasMember:A', looking "
+            "in profile '$base/c-signed' (@char 3)",
+      ),
+      (
+        'a group',
+        'Observation.hasMember',
+        '(reference).display',
+        {},
+        [],
+        'Invalid expression syntax in discriminator (group '
+            "'(reference).display') (@char 1)",
+      ),
+      (
+        'where()',
+        'Observation.hasMember',
+        "where(display = 'x').reference",
+        {},
+        [],
+        'Invalid function name where() in discriminator (@char 1)',
+      ),
+      (
+        'an indexer',
+        'Observation.hasMember',
+        'identifier[0].value',
+        {},
+        [],
+        'Invalid function name null() in discriminator (@char 11)',
+      ),
+      (
+        'a discriminator that does not parse',
+        'Observation.hasMember',
+        'reference.',
+        {},
+        [],
+        'Error processing path expression for discriminator: Error @1, 11: '
+            "Expression terminated unexpectedly (src = 'reference.')",
+      ),
+      (
+        'an unknown function',
+        'Observation.hasMember',
+        'nosuch()',
+        {},
+        [],
+        'Error processing path expression for discriminator: Error @1, 8: '
+            "The name nosuch is not a known function name (src = 'nosuch()')",
+      ),
+      (
+        'an unknown function after a name',
+        'Observation.hasMember',
+        'reference.nosuch()',
+        {},
+        [],
+        'Error processing path expression for discriminator: Error @1, 18: '
+            'The name nosuch is not a known function name (src = '
+            "'reference.nosuch()')",
+      ),
+    ];
+    for (final (i, (what, sliced, discriminator, slice, extra, _))
+        in cases.indexed) {
+      final name = switch (what) {
+        'extension() with no slice of that url' => 'c-no-extension',
+        'a signed number reaches nothing' => 'c-signed',
+        _ => 'c$i',
+      };
+      profile(name, sliced, discriminator, slice: slice, extra: extra);
+    }
+    for (final (i, (what, sliced, _, _, _, expected)) in cases.indexed) {
+      test(what, () async {
+        final name = switch (what) {
+          'extension() with no slice of that url' => 'c-no-extension',
+          'a signed number reaches nothing' => 'c-signed',
+          _ => 'c$i',
+        };
+        final body =
+            sliced == 'Observation.hasMember'
+                ? member
+                : {
+                  'component': [
+                    {
+                      'code': {'text': 'c'},
+                      'valueString': 's',
+                    },
+                  ],
+                };
+        final at =
+            sliced == 'Observation.hasMember'
+                ? 'Observation.hasMember[0]'
+                : 'Observation.component[0]';
+        expect(await slicing(name, body), [
+          '$at: Slicing cannot be evaluated: $expected',
+        ]);
+      });
+    }
+
+    test('resolve() on a Reference with no target profile', () async {
+      // HL7 7.0.2 reads the first of the empty list and the whole run
+      // stops (Validation Infrastructure fail, IndexOutOfBoundsException:
+      // scratchpad rvrev/p1-noTarget/hl7.log); this reports the count in
+      // the words HL7 uses for more than one.
+      profile(
+        'no-target',
+        'Observation.hasMember',
+        'resolve().status',
+        slice: {
+          'type': [
+            {'code': 'Reference'},
+          ],
+        },
+      );
+      const none =
+          'Observation.hasMember[0]: Slicing cannot be evaluated: Invalid use '
+          'of resolve() in discriminator - 0 possible target type profiles '
+          'on Observation.hasMember:A (can only be one) (@char 1)';
+      expect(await slicing('no-target', member), [none]);
+    });
+
+    // An extension slice typed by ext-probe, its profile naming the
+    // element to start from (elementdefinition-profile-element).
+    void profileElement(String name, String element) => profile(
+      name,
+      'Observation.extension',
+      'url',
+      slice: {
+        'type': [
+          {
+            'code': 'Extension',
+            'profile': [ext],
+            '_profile': [
+              {
+                'extension': [
+                  {
+                    'url':
+                        'http://hl7.org/fhir/StructureDefinition/'
+                        'elementdefinition-profile-element',
+                    'valueString': element,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    );
+    final extended = {
+      'extension': [
+        {'url': ext, 'valueString': 'x'},
+      ],
+    };
+
+    test('a profile-element that is not in the profile', () async {
+      profileElement('pe-missing', 'Extension.nosuch');
+      const missing =
+          'Observation.extension[0]: Slicing cannot be evaluated: Unable to '
+          'resolve element Extension.nosuch in profile CanonicalType[$ext]';
+      expect(await slicing('pe-missing', extended), [missing]);
+    });
+
+    test('a profile-element is where the discriminator starts', () async {
+      profileElement('pe-found', 'Extension.value[x]');
+      const found =
+          'Observation.extension[0]: Slicing cannot be evaluated: Unable to '
+          "resolve discriminator in definitions: 'url' in profile "
+          "'$base/pe-found' on element 'Extension.value[x]', looking in "
+          "profile '$ext' (@char 1)";
+      expect(await slicing('pe-found', extended), [found]);
+    });
   });
 }
 
