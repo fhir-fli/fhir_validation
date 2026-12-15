@@ -151,9 +151,12 @@ class SliceTests {
   final Expando<Map<String, (Definitions, List<ElementNode>)>>
   _childMapsChasing = Expando('child map chasing types');
 
-  /// getChildMap without chasing types, kept by id for the run. HL7 keeps
-  /// nothing under the id of an element whose contentReference it follows
-  /// (it returns before keeping).
+  /// getChildMap without chasing types, kept by id for the run. What is
+  /// kept under the id is returned first, even an empty list, before any
+  /// contentReference is looked at (ProfileUtilities lines 516-519). An
+  /// element whose contentReference is followed gives its target's
+  /// children, and HL7 keeps nothing under its id (it returns before
+  /// keeping).
   List<ElementNode> _childMapOnce(
     Definitions definitions,
     ElementNode element,
@@ -161,9 +164,13 @@ class SliceTests {
     final kept = _childMaps[definitions.ordered] ??= {};
     final id = idOf(element);
     if (kept[id] case final children?) return children;
-    final children = _childMap(definitions, element);
-    if (!_followsReference(definitions, element)) kept[id] = children;
-    return children;
+    if (_followsReference(definitions, element)) {
+      final reference = element.contentReference!;
+      final target =
+          definitions.byId[reference.substring(reference.indexOf('#') + 1)];
+      return target == null ? const [] : _childMap(definitions, target);
+    }
+    return kept[id] = _childMap(definitions, element);
   }
 
   /// Whether getChildMap follows [element]'s contentReference: it has one,
@@ -508,16 +515,9 @@ class SliceTests {
     var definitions = at.definitions;
     var children = _childMapOnce(definitions, at.element);
     if (children.isEmpty) {
-      final reference = at.element.contentReference;
-      if (reference != null && _followsReference(definitions, at.element)) {
-        final target =
-            definitions.byId[reference.substring(reference.indexOf('#') + 1)];
-        children = target == null ? const [] : _childMap(definitions, target);
-      } else {
-        definitions = await _structureByType(at.element, onlyType: onlyType);
-        final root = rootOf(definitions);
-        children = root == null ? const [] : _childMapOnce(definitions, root);
-      }
+      definitions = await _structureByType(at.element, onlyType: onlyType);
+      final root = rootOf(definitions);
+      children = root == null ? const [] : _childMapOnce(definitions, root);
     }
     for (final c in children) {
       if (_tailMatches(c, step) && Slicing.of(c) == null) {

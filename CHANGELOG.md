@@ -7,15 +7,18 @@
   children: kept by element id for the run, once with types chased and
   once without, so where a snapshot repeats an id the first element
   looked up gives the others its children. In colonoscopyreport.no#0.7.4
-  KRGLesion each component slice's code carries the id
-  Observation.component.code, and HL7 reads every such slice with the
+  KRGLesion the code of four component slices (Morphology,
+  TissueRemovingMethod, EndoscopicalRemoved, SentToPathologist) carries
+  the id Observation.component.code, and HL7 reads all four with the
   first one's (Morphology's) coding pattern. Measured with validator_cli
   7.0.2 on KRGLesion: a component coded for TissueRemovingMethod matches
   no slice (before, this validator matched it and reported its
   valueString as "Element not found"); one coded for Morphology matches
   four slices and gets three "matches more than one slice" errors; one
   coded for Size, whose code has its own id, matches Size. Nothing is
-  kept under the id of an element whose contentReference is followed.
+  kept under the id of an element whose contentReference is followed,
+  and what is kept under an id, an empty list too, is used before any
+  contentReference is looked at.
 - A contentReference is followed only when the next snapshot element
   does not walk into the element (getChildMap's walksIntoElement): a
   slice of a contentReference element followed by another slice of it

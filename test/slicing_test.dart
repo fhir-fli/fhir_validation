@@ -2727,6 +2727,123 @@ void main() {
       expect(r, [noType]);
     });
   });
+
+  group('an empty list kept under an id a contentReference shares', () {
+    // Questionnaire.item sliced by value at item.linkId into A and B. A's
+    // item.item is sliced into z1 and z2, both with their contentReference
+    // alone; z1 carries the id Questionnaire.item.item and is followed by
+    // z2, so it has no children, and that empty list is kept under the
+    // id. B's item.item has the same id and is last: alone it would be
+    // followed into its reference, but getChildMap returns what it keeps
+    // before it looks at a contentReference (org.hl7.fhir.core 7.0.2
+    // ProfileUtilities lines 516-526). Built on R4's Questionnaire and run
+    // with validator_cli 7.0.2, whose output was one error, Slicing cannot
+    // be evaluated: Error in discriminator at Questionnaire.item.item: no
+    // children, no type (@char 6), and none for slice B. With z1 given an
+    // id of its own, HL7 also reported B's discriminator as not matched.
+    // This validator does not add HL7's position in the expression.
+    const url = 'http://example.org/StructureDefinition/empty-cache-cref';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Questionnaire.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Questionnaire.item');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Questionnaire.item'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final item = elements.sublist(at, end);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'value', 'path': 'item.linkId'},
+        ],
+        'rules': 'open',
+      },
+    };
+    List<Map<String, dynamic>> slice(String name) => [
+      for (final e in item)
+        if (e['id'] == 'Questionnaire.item')
+          {...e, 'id': 'Questionnaire.item:$name', 'sliceName': name}
+        else if (e['id'] == 'Questionnaire.item.item')
+          if (name == 'A') ...[
+            {
+              ...e,
+              'id': 'Questionnaire.item:A.item',
+              'slicing': {
+                'discriminator': [
+                  {'type': 'value', 'path': 'linkId'},
+                ],
+                'rules': 'open',
+              },
+            },
+            {...e, 'id': 'Questionnaire.item.item', 'sliceName': 'z1'},
+            {...e, 'id': 'Questionnaire.item:A.item:z2', 'sliceName': 'z2'},
+          ] else
+            e
+        else if (!(e['path'] as String).startsWith(
+          'Questionnaire.item.item.',
+        ))
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Questionnaire.item',
+              'Questionnaire.item:$name',
+            ),
+          },
+    ];
+    elements.insertAll(end, [...slice('A'), ...slice('B')]);
+    cache.see(
+      JsonNode.resource(
+        {
+            ...base,
+            'id': 'empty-cache-cref',
+            'url': url,
+            'name': 'EmptyCacheCref',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Questionnaire',
+            'snapshot': {'element': elements},
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+
+    test("slice B gets the kept empty list, not its reference's", () async {
+      final r = errors(
+        await validate({
+          'resourceType': 'Questionnaire',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'draft',
+          'item': [
+            {
+              'linkId': 'x',
+              'type': 'group',
+              'item': [
+                {'linkId': 'b', 'type': 'display'},
+              ],
+            },
+          ],
+        }),
+      );
+      const noType =
+          'Questionnaire.item[0]: Slicing cannot be evaluated: Error in '
+          'discriminator at Questionnaire.item.item: no children, no type';
+      expect(r, [noType]);
+    });
+  });
 }
 
 /// Any message about slices or slicing ("Slicing cannot be evaluated", "a
