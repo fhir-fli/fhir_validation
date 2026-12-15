@@ -151,26 +151,56 @@ class SliceTests {
   final Expando<Map<String, (Definitions, List<ElementNode>)>>
   _childMapsChasing = Expando('child map chasing types');
 
+  /// The contentReference targets being followed: a cycle of references
+  /// with no children between them reaches nothing (HL7 would recurse
+  /// without end).
+  final Set<ElementNode> _following = Set.identity();
+
   /// getChildMap without chasing types, kept by id for the run. What is
   /// kept under the id is returned first, even an empty list, before any
   /// contentReference is looked at (ProfileUtilities lines 516-519). An
   /// element whose contentReference is followed gives its target's
   /// children, and HL7 keeps nothing under its id (it returns before
   /// keeping).
-  List<ElementNode> _childMapOnce(
+  Future<(Definitions, List<ElementNode>)> _childMapOnce(
     Definitions definitions,
     ElementNode element,
-  ) {
+  ) async {
     final kept = _childMaps[definitions.ordered] ??= {};
     final id = idOf(element);
-    if (kept[id] case final children?) return children;
+    if (kept[id] case final children?) return (definitions, children);
     if (_followsReference(definitions, element)) {
-      final reference = element.contentReference!;
-      final target =
-          definitions.byId[reference.substring(reference.indexOf('#') + 1)];
-      return target == null ? const [] : _childMap(definitions, target);
+      final target = _referenceTarget(definitions, element);
+      final chased = await _childMapChasingTypes((
+        definitions: definitions,
+        element: target,
+      ));
+      if (chased != null) return chased;
+      if (target.types.isEmpty) {
+        throw SlicingException(
+          'No defined children and no type information on element '
+          "'${idOf(target)}'",
+        );
+      }
+      return (definitions, const <ElementNode>[]);
     }
-    return kept[id] = _childMap(definitions, element);
+    return (definitions, kept[id] = _childMap(definitions, element));
+  }
+
+  /// The element [element]'s contentReference names, by id in
+  /// [definitions]; HL7's words where there is none (getChildMap,
+  /// UNABLE_TO_RESOLVE_NAME_REFERENCE__AT_PATH_, as validator_cli 7.0.2
+  /// prints it).
+  ElementNode _referenceTarget(Definitions definitions, ElementNode element) {
+    final reference = element.contentReference!;
+    final target =
+        definitions.byId[reference.substring(reference.indexOf('#') + 1)];
+    if (target == null) {
+      throw SlicingException(
+        'Unable to resolve name reference $reference at path ${element.path}',
+      );
+    }
+    return target;
   }
 
   /// Whether getChildMap follows [element]'s contentReference: it has one,
@@ -512,12 +542,16 @@ class SliceTests {
     // fetchStructureByType names; the first that matches and is not
     // itself sliced, so a sliced child gives its first slice
     // (evaluateDefinition: tailMatches(t, name) && !t.hasSlicing()).
-    var definitions = at.definitions;
-    var children = _childMapOnce(definitions, at.element);
+    var (definitions, children) = await _childMapOnce(
+      at.definitions,
+      at.element,
+    );
     if (children.isEmpty) {
       definitions = await _structureByType(at.element, onlyType: onlyType);
       final root = rootOf(definitions);
-      children = root == null ? const [] : _childMapOnce(definitions, root);
+      if (root != null) {
+        (definitions, children) = await _childMapOnce(definitions, root);
+      }
     }
     for (final c in children) {
       if (_tailMatches(c, step) && Slicing.of(c) == null) {
@@ -595,9 +629,15 @@ class SliceTests {
     if (reference != null && _followsReference(at.definitions, at.element)) {
       final target =
           at.definitions.byId[reference.substring(reference.indexOf('#') + 1)];
-      return target == null
-          ? null
-          : (at.definitions, _childMap(at.definitions, target));
+      if (target == null || !_following.add(target)) return null;
+      try {
+        return await _childMapChasingTypes((
+          definitions: at.definitions,
+          element: target,
+        ));
+      } finally {
+        _following.remove(target);
+      }
     }
     final own = _childMap(at.definitions, at.element);
     if (own.isNotEmpty) return (at.definitions, own);

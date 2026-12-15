@@ -22,7 +22,13 @@
 - A contentReference is followed only when the next snapshot element
   does not walk into the element (getChildMap's walksIntoElement): a
   slice of a contentReference element followed by another slice of it
-  has no children and no type, as validator_cli 7.0.2 reports it.
+  has no children and no type, as validator_cli 7.0.2 reports it. A
+  followed contentReference gives its target's children with the
+  target's type chased when it has none of its own, kept under the
+  target's id; a target no element has is "Unable to resolve name
+  reference", as validator_cli 7.0.2 reports both. A cycle of
+  contentReferences with no children between them reaches nothing
+  (HL7 would recurse without end; not measured).
 - "Could not match discriminator" with one discriminator prints it in
   brackets, as HL7 passes its set of discriminators.
 - HL7 validator suite (fhir-test-cases 876e36e): every step and message

@@ -2739,8 +2739,9 @@ void main() {
     // ProfileUtilities lines 516-526). Built on R4's Questionnaire and run
     // with validator_cli 7.0.2, whose output was one error, Slicing cannot
     // be evaluated: Error in discriminator at Questionnaire.item.item: no
-    // children, no type (@char 6), and none for slice B. With z1 given an
-    // id of its own, HL7 also reported B's discriminator as not matched.
+    // children, no type (@char 6). Read by the Java, slice B reaches that
+    // same message, and the two print as one. With z1 given an id of its
+    // own, HL7 instead reported B's discriminator as not matched.
     // This validator does not add HL7's position in the expression.
     const url = 'http://example.org/StructureDefinition/empty-cache-cref';
     final base =
@@ -2842,6 +2843,122 @@ void main() {
           'Questionnaire.item[0]: Slicing cannot be evaluated: Error in '
           'discriminator at Questionnaire.item.item: no children, no type';
       expect(r, [noType]);
+    });
+  });
+
+  group("a followed contentReference's target", () {
+    // Questionnaire.item sliced by value at a discriminator, one slice A,
+    // whose item.item is its last element, so getChildMap follows its
+    // contentReference, and returns the target's children with types
+    // chased, or throws when no element has the target's id
+    // (org.hl7.fhir.core 7.0.2 ProfileUtilities lines 523-551). Built on
+    // R4's Questionnaire and run with validator_cli 7.0.2 (que-1 aside,
+    // which this item breaks): with the reference retargeted to
+    // #Questionnaire.item.code (a Coding, no children of its own) and
+    // discriminator item.system, HL7 read Coding.system and reported it
+    // has no fixed value; with #Questionnaire.nope, that the name
+    // reference cannot be resolved.
+    const url = 'http://example.org/StructureDefinition/cref-target';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Questionnaire.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    void profile(String name, String reference, String discriminator) {
+      final elements = [
+        for (final e in (base['snapshot'] as Map)['element'] as List)
+          Map<String, dynamic>.of(e as Map<String, dynamic>),
+      ];
+      final at = elements.indexWhere((e) => e['id'] == 'Questionnaire.item');
+      var end = elements.indexWhere(
+        (e) => !(e['path'] as String).startsWith('Questionnaire.item'),
+        at + 1,
+      );
+      if (end < 0) end = elements.length;
+      final item = elements.sublist(at, end);
+      elements[at] = {
+        ...elements[at],
+        'slicing': {
+          'discriminator': [
+            {'type': 'value', 'path': discriminator},
+          ],
+          'rules': 'open',
+        },
+      };
+      elements.insertAll(end, [
+        for (final e in item)
+          if (e['id'] == 'Questionnaire.item')
+            {...e, 'id': 'Questionnaire.item:A', 'sliceName': 'A'}
+          else if (e['id'] == 'Questionnaire.item.item')
+            {
+              ...e,
+              'id': 'Questionnaire.item:A.item',
+              'contentReference': reference,
+            }
+          else if (!(e['path'] as String).startsWith(
+            'Questionnaire.item.item.',
+          ))
+            {
+              ...e,
+              'id': (e['id'] as String).replaceFirst(
+                'Questionnaire.item',
+                'Questionnaire.item:A',
+              ),
+            },
+      ]);
+      cache.see(
+        JsonNode.resource(
+          {
+              ...base,
+              'id': name,
+              'url': '$url-$name',
+              'name': name,
+              'derivation': 'constraint',
+              'baseDefinition':
+                  'http://hl7.org/fhir/StructureDefinition/Questionnaire',
+              'snapshot': {'element': elements},
+            }
+            ..remove('differential')
+            ..remove('version'),
+        ),
+      );
+    }
+
+    profile('coding', '#Questionnaire.item.code', 'item.system');
+    profile('missing', '#Questionnaire.nope', 'item.linkId');
+    Future<List<String>> slicing(String name) async => [
+      for (final e in errors(
+        await validate({
+          'resourceType': 'Questionnaire',
+          'meta': {
+            'profile': ['$url-$name'],
+          },
+          'status': 'draft',
+          'item': [
+            {'linkId': 'x', 'type': 'group'},
+          ],
+        }),
+      ))
+        if (e.contains('Slicing')) e,
+    ];
+
+    test('its type is chased for its children', () async {
+      const noFixed =
+          'Questionnaire.item[0]: Slicing cannot be evaluated: Could not '
+          'match discriminator (item.system) for slice Questionnaire.item:A '
+          'in profile $url-coding - the discriminator [item.system] does not '
+          'have fixed value, binding or existence assertions';
+      expect(await slicing('coding'), [noFixed]);
+    });
+
+    test('a target that is not there cannot be resolved', () async {
+      const unresolved =
+          'Questionnaire.item[0]: Slicing cannot be evaluated: Unable to '
+          'resolve name reference #Questionnaire.nope at path '
+          'Questionnaire.item.item';
+      expect(await slicing('missing'), [unresolved]);
     });
   });
 }
