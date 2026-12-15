@@ -152,8 +152,8 @@ class SliceTests {
   _childMapsChasing = Expando('child map chasing types');
 
   /// getChildMap without chasing types, kept by id for the run. HL7 keeps
-  /// nothing for an element whose contentReference it follows (it returns
-  /// before keeping).
+  /// nothing under the id of an element whose contentReference it follows
+  /// (it returns before keeping).
   List<ElementNode> _childMapOnce(
     Definitions definitions,
     ElementNode element,
@@ -162,10 +162,22 @@ class SliceTests {
     final id = idOf(element);
     if (kept[id] case final children?) return children;
     final children = _childMap(definitions, element);
-    if (children.isNotEmpty || element.contentReference == null) {
-      kept[id] = children;
-    }
+    if (!_followsReference(definitions, element)) kept[id] = children;
     return children;
+  }
+
+  /// Whether getChildMap follows [element]'s contentReference: it has one,
+  /// and the element after it in the snapshot does not walk into it (its
+  /// path does not start with [element]'s; ProfileUtilities lines 523-526,
+  /// walksIntoElement). A slice of a contentReference element followed by
+  /// another slice of it is not followed: it has no children.
+  bool _followsReference(Definitions definitions, ElementNode element) {
+    if (element.contentReference == null) return false;
+    final list = definitions.ordered;
+    var at = list.indexWhere((e) => identical(e, element));
+    if (at < 0) at = list.indexWhere((e) => idOf(e) == idOf(element));
+    return !(at + 1 < list.length &&
+        list[at + 1].path.startsWith(element.path));
   }
 
   /// The test for [slice], one of [slices] of [slicer] in [definitions].
@@ -307,7 +319,7 @@ class SliceTests {
   /// Could_not_match_discriminator_for_slice_in_profile (Messages.properties,
   /// org.hl7.fhir.core 7.0.2, line 216), its one and other forms. Its last
   /// argument is HL7's set of discriminators (InstanceValidator lines
-  /// 6563-6565), which Java prints in brackets also when it holds one, as
+  /// 6500-6501), which Java prints in brackets also when it holds one, as
   /// validator_cli 7.0.2 output shows.
   String _couldNotMatch(
     List<String> names,
@@ -497,7 +509,7 @@ class SliceTests {
     var children = _childMapOnce(definitions, at.element);
     if (children.isEmpty) {
       final reference = at.element.contentReference;
-      if (reference != null) {
+      if (reference != null && _followsReference(definitions, at.element)) {
         final target =
             definitions.byId[reference.substring(reference.indexOf('#') + 1)];
         children = target == null ? const [] : _childMap(definitions, target);
@@ -570,9 +582,7 @@ class SliceTests {
     if (kept[id] case final children?) return children;
     final children = await _childMapChasingTypesOf(at);
     // Not kept where HL7 throws (null here) or follows a contentReference.
-    if (children != null &&
-        (at.element.contentReference == null ||
-            _childMap(at.definitions, at.element).isNotEmpty)) {
+    if (children != null && !_followsReference(at.definitions, at.element)) {
       kept[id] = children;
     }
     return children;
@@ -581,16 +591,16 @@ class SliceTests {
   Future<(Definitions, List<ElementNode>)?> _childMapChasingTypesOf(
     DefinitionAt at,
   ) async {
-    final own = _childMap(at.definitions, at.element);
-    if (own.isNotEmpty) return (at.definitions, own);
     final reference = at.element.contentReference;
-    if (reference != null) {
+    if (reference != null && _followsReference(at.definitions, at.element)) {
       final target =
           at.definitions.byId[reference.substring(reference.indexOf('#') + 1)];
       return target == null
           ? null
           : (at.definitions, _childMap(at.definitions, target));
     }
+    final own = _childMap(at.definitions, at.element);
+    if (own.isNotEmpty) return (at.definitions, own);
     final types = at.element.types;
     if (types.isEmpty) return null;
     final String url;

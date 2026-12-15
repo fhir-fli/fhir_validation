@@ -1,5 +1,30 @@
 # fhir_validation
 
+## [0.13.28]
+
+- A discriminator is read through a profile's elements as HL7's
+  ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2) finds their
+  children: kept by element id for the run, once with types chased and
+  once without, so where a snapshot repeats an id the first element
+  looked up gives the others its children. In colonoscopyreport.no#0.7.4
+  KRGLesion each component slice's code carries the id
+  Observation.component.code, and HL7 reads every such slice with the
+  first one's (Morphology's) coding pattern. Measured with validator_cli
+  7.0.2 on KRGLesion: a component coded for TissueRemovingMethod matches
+  no slice (before, this validator matched it and reported its
+  valueString as "Element not found"); one coded for Morphology matches
+  four slices and gets three "matches more than one slice" errors; one
+  coded for Size, whose code has its own id, matches Size. Nothing is
+  kept under the id of an element whose contentReference is followed.
+- A contentReference is followed only when the next snapshot element
+  does not walk into the element (getChildMap's walksIntoElement): a
+  slice of a contentReference element followed by another slice of it
+  has no children and no type, as validator_cli 7.0.2 reports it.
+- "Could not match discriminator" with one discriminator prints it in
+  brackets, as HL7 passes its set of discriminators.
+- HL7 validator suite (fhir-test-cases 876e36e): every step and message
+  as in 0.13.27; the cases these change are not in it.
+
 ## [0.13.27]
 
 - A slice picked by profile (a `profile` discriminator) holds a

@@ -1908,7 +1908,9 @@ void main() {
     // information that it matches no known slice.
     const url =
         'http://example.org/StructureDefinition/repeated-code-id-discriminator';
-    const system = 'http://example.org/cs';
+    // Not an example.org system: HL7 reports an example URL in
+    // Coding.system as an error, which this validator does not check.
+    const system = 'urn:oid:1.2.3.4.5';
     final base =
         jsonDecode(
               File(
@@ -2611,6 +2613,118 @@ void main() {
         startsWith('Questionnaire.item[0]: Slicing cannot be evaluated: '),
       ]);
       expect(r.single, isNot(contains('Questionnaire.item:B')));
+    });
+  });
+
+  group('a contentReference slice followed by another slice', () {
+    // Questionnaire.item sliced by value at item.linkId, one slice A, whose
+    // item.item (a contentReference) is itself sliced into z1 and z2, both
+    // with their contentReference alone. getChildMap follows a
+    // contentReference only when the next element's path does not start
+    // with the element's (org.hl7.fhir.core 7.0.2 ProfileUtilities lines
+    // 523-526); z1 is followed by z2, so z1 has no children and no type.
+    // Built on R4's Questionnaire and run with validator_cli 7.0.2, whose
+    // output was one error: Slicing cannot be evaluated: Error in
+    // discriminator at Questionnaire.item:A.item:z1: no children, no type
+    // (@char 6). This validator does not add HL7's position in the
+    // expression, so the test checks the rest.
+    const url = 'http://example.org/StructureDefinition/sliced-cref';
+    final base =
+        jsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Questionnaire.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements = [
+      for (final e in (base['snapshot'] as Map)['element'] as List)
+        Map<String, dynamic>.of(e as Map<String, dynamic>),
+    ];
+    final at = elements.indexWhere((e) => e['id'] == 'Questionnaire.item');
+    var end = elements.indexWhere(
+      (e) => !(e['path'] as String).startsWith('Questionnaire.item'),
+      at + 1,
+    );
+    if (end < 0) end = elements.length;
+    final item = elements.sublist(at, end);
+    elements[at] = {
+      ...elements[at],
+      'slicing': {
+        'discriminator': [
+          {'type': 'value', 'path': 'item.linkId'},
+        ],
+        'rules': 'open',
+      },
+    };
+    elements.insertAll(end, [
+      for (final e in item)
+        if (e['id'] == 'Questionnaire.item')
+          {...e, 'id': 'Questionnaire.item:A', 'sliceName': 'A'}
+        else if (e['id'] == 'Questionnaire.item.item') ...[
+          {
+            ...e,
+            'id': 'Questionnaire.item:A.item',
+            'slicing': {
+              'discriminator': [
+                {'type': 'value', 'path': 'linkId'},
+              ],
+              'rules': 'open',
+            },
+          },
+          for (final z in ['z1', 'z2'])
+            {...e, 'id': 'Questionnaire.item:A.item:$z', 'sliceName': z},
+        ] else if (!(e['path'] as String).startsWith(
+          'Questionnaire.item.item.',
+        ))
+          {
+            ...e,
+            'id': (e['id'] as String).replaceFirst(
+              'Questionnaire.item',
+              'Questionnaire.item:A',
+            ),
+          },
+    ]);
+    cache.see(
+      JsonNode.resource(
+        {
+            ...base,
+            'id': 'sliced-cref',
+            'url': url,
+            'name': 'SlicedCref',
+            'derivation': 'constraint',
+            'baseDefinition':
+                'http://hl7.org/fhir/StructureDefinition/Questionnaire',
+            'snapshot': {'element': elements},
+          }
+          ..remove('differential')
+          ..remove('version'),
+      ),
+    );
+
+    test('the first slice is not followed into its reference', () async {
+      final r = errors(
+        await validate({
+          'resourceType': 'Questionnaire',
+          'meta': {
+            'profile': [url],
+          },
+          'status': 'draft',
+          'item': [
+            {
+              'linkId': 'x',
+              'type': 'group',
+              'item': [
+                {'linkId': 'b', 'type': 'display'},
+              ],
+            },
+          ],
+        }),
+      );
+      const noType =
+          'Questionnaire.item[0]: Slicing cannot be evaluated: Error in '
+          'discriminator at Questionnaire.item:A.item:z1: no children, no '
+          'type';
+      expect(r, [noType]);
     });
   });
 }
