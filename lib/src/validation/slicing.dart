@@ -1,6 +1,10 @@
+import 'package:collection/collection.dart';
 import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart';
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/snapshot/profile_utilities.dart'
+    show extProfileElement;
+import 'package:fhir_validation/src/validation/expression_fixer.dart';
 
 // Slicing, as HL7's InstanceValidator decides which slice a value is in
 // (hapifhir/org.hl7.fhir.core 89a4df6d, read 2026-12-07: sliceMatches,
@@ -124,12 +128,164 @@ class PositionSliceTest extends SliceTest {
 class SliceTests {
   /// Tests that look definitions up with [definitionsAt] (a
   /// StructureDefinition's definitions by canonical URL).
-  SliceTests(this.definitionsAt);
+  SliceTests(this.definitionsAt, this.engine, this.fhirVersion);
 
   /// The definitions of the StructureDefinition at a canonical URL.
   final Future<Definitions?> Function(String url) definitionsAt;
 
+  /// The run's FHIRPath engine, which parses each discriminator.
+  final Future<FHIRPathEngine> Function() engine;
+
+  /// The FHIR version of the model, for fixedExpression.
+  final String Function() fhirVersion;
+
   final Expando<Future<SliceTest>> _built = Expando('slice test');
+
+  // ProfileUtilities.getChildMap keeps what it finds for an element under
+  // the element's id (its path when it has none), one entry with types
+  // chased and one without, for the run (org.hl7.fhir.core 7.0.2,
+  // ProfileUtilities lines 516-518 and 600). Where a snapshot repeats an
+  // id, the first element looked up gives every other its children.
+  // Measured with validator_cli 7.0.2 on colonoscopyreport.no#0.7.4
+  // KRGLesion, where four component slices' code elements share the id
+  // Observation.component.code: discriminator code.coding then reads the
+  // first slice's (Morphology's) code.coding pattern for all four. A
+  // component coded as Morphology matched Morphology,
+  // TissueRemovingMethod, EndoscopicalRemoved and SentToPathologist (three
+  // "matches more than one slice" errors); one coded as
+  // TissueRemovingMethod or EndoscopicalRemoved matched no slice; one
+  // coded as Size (whose code has its own id) matched Size.
+  final Expando<Map<String, (Definitions, List<ElementNode>)>> _kept = Expando(
+    'child map',
+  );
+  final Expando<Map<String, (Definitions, List<ElementNode>)>> _keptChased =
+      Expando('child map, types chased');
+
+  /// The elements whose contentReference is being followed. HL7 follows a
+  /// cycle of references until its stack overflows (validator_cli 7.0.2
+  /// dies with StackOverflowError and writes no output); this validator
+  /// stops and says so.
+  final Set<ElementNode> _following = Set.identity();
+
+  /// ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2, lines
+  /// 515-602): the children of [element] in [profile], with the
+  /// definitions they come from, kept by id for the run.
+  ///
+  /// [element] is found in [profile] by identity, as Java's indexOf finds
+  /// it; one that is not there is looked for from the first element on.
+  /// Its contentReference is followed when the next element does not walk
+  /// into it (its path does not start with [element]'s): the target, by
+  /// id, in this profile (`#id`) or the one the reference names
+  /// (`url#id`), gives its children with types chased, and nothing is
+  /// kept under [element]'s id. Otherwise its children are the elements
+  /// after it one step inside its path, up to the first not inside it;
+  /// with [chaseTypes] and none, those of its type's root: Element when it
+  /// has several types, else its one type profile, else its type. Where
+  /// HL7 throws, a [SlicingException] in its words.
+  Future<(Definitions, List<ElementNode>)> _childMap(
+    Definitions profile,
+    ElementNode element, {
+    required bool chaseTypes,
+  }) async {
+    final kept = (chaseTypes ? _keptChased : _kept)[profile.ordered] ??= {};
+    final key = idOf(element);
+    if (kept[key] case final found?) return found;
+    final elements = profile.ordered;
+    final index = elements.indexWhere((e) => identical(e, element));
+    final walksIntoElement =
+        elements.length > index + 1 &&
+        elements[index + 1].path.startsWith(element.path);
+    final reference = element.contentReference;
+    if (reference != null && !walksIntoElement) {
+      final Definitions src;
+      final String id;
+      if (reference.startsWith('#')) {
+        src = profile;
+        id = reference.substring(1);
+      } else if (reference.contains('#')) {
+        final found = await definitionsAt(
+          reference.substring(0, reference.indexOf('#')),
+        );
+        if (found == null) {
+          throw SlicingException(
+            "unable to process contentReference '$reference' on element "
+            "'${_javaId(element)}'",
+          );
+        }
+        src = found;
+        id = reference.substring(reference.indexOf('#') + 1);
+      } else {
+        throw SlicingException(
+          "unable to process contentReference '$reference' on element "
+          "'${_javaId(element)}'",
+        );
+      }
+      for (final e in src.ordered) {
+        if (e.node.getChildByName('id')?.primitiveValue == id) {
+          if (!_following.add(e)) {
+            throw SlicingException(
+              'contentReference $reference on element ${_javaId(element)} '
+              'leads back to itself',
+            );
+          }
+          try {
+            return await _childMap(src, e, chaseTypes: true);
+          } finally {
+            _following.remove(e);
+          }
+        }
+      }
+      throw SlicingException(
+        'Unable to resolve name reference $reference at path ${element.path}',
+      );
+    }
+    var src = profile;
+    var children = <ElementNode>[];
+    final inside = '${element.path}.';
+    for (final e in elements.skip(index + 1)) {
+      if (!e.path.startsWith(inside)) break;
+      if (!e.path.substring(inside.length).contains('.')) children.add(e);
+    }
+    if (children.isEmpty && chaseTypes) {
+      final types = element.types;
+      final summary = types.map((t) => t.code).join(', ');
+      final id = _javaId(element);
+      final String url;
+      if (types.isEmpty) {
+        throw SlicingException(
+          "No defined children and no type information on element '$id'",
+        );
+      } else if (types.length > 1) {
+        url = typeCodeCanonical('Element');
+      } else if (types.single.profiles.length > 1) {
+        throw SlicingException(
+          'No defined children and multiple possible type profiles '
+          "'$summary' on element '$id'",
+        );
+      } else if (types.single.profiles.isNotEmpty) {
+        url = types.single.profiles.single;
+      } else {
+        url = typeCodeCanonical(types.single.code);
+      }
+      final type = await definitionsAt(url);
+      if (type == null) {
+        throw SlicingException(
+          types.length == 1 && types.single.profiles.isNotEmpty
+              ? "No defined children and unknown type profile '$summary' on "
+                  "element '$id'"
+              : "No defined children and unknown type '$summary' on element "
+                  "'$id'",
+        );
+      }
+      src = type;
+      final root = rootOf(type);
+      children =
+          root == null
+              ? <ElementNode>[]
+              : (await _childMap(type, root, chaseTypes: false)).$2;
+    }
+    return kept[key] = (src, children);
+  }
 
   /// The test for [slice], one of [slices] of [slicer] in [definitions].
   Future<SliceTest> testFor(
@@ -267,8 +423,11 @@ class SliceTests {
     return ExpressionSliceTest(expression.toString(), profiles);
   }
 
-  /// Could_not_match_discriminator_for_slice_in_profile, its one and other
-  /// forms.
+  /// Could_not_match_discriminator_for_slice_in_profile (Messages.properties,
+  /// org.hl7.fhir.core 7.0.2, line 216), its one and other forms. Its last
+  /// argument is HL7's set of discriminators (InstanceValidator lines
+  /// 6500-6501), which Java prints in brackets also when it holds one, as
+  /// validator_cli 7.0.2 output shows.
   String _couldNotMatch(
     List<String> names,
     ElementNode slice,
@@ -277,7 +436,7 @@ class SliceTests {
       names.length == 1
           ? 'Could not match discriminator (${names.first}) for slice '
               '${idOf(slice)} in profile ${definitions.url} - the '
-              'discriminator ${names.first} does not have fixed value, '
+              'discriminator [${names.first}] does not have fixed value, '
               'binding or existence assertions'
           : 'Could not match any of the ${names.length} discriminators for '
               'slice ${idOf(slice)} in profile ${definitions.url} - None of '
@@ -299,281 +458,351 @@ class SliceTests {
       return [slice];
     }
     var path = discriminator;
+    // Profile slicing reads the profile on the reference, not on its
+    // target: a trailing resolve() is dropped, and the walk does not go
+    // into Reference.reference (dontFollowReference).
+    var dontWalkIntoReferences = false;
     if (removeResolve) {
       if (path == 'resolve()') return [slice];
       if (path.endsWith('.resolve()')) {
         path = path.substring(0, path.length - 10);
+        dontWalkIntoReferences = true;
       }
     }
+    // The discriminator as HL7 parses it, after FHIRPathExpressionFixer;
+    // one that does not parse is DISCRIMINATOR_BAD_PATH, with the
+    // parser's message.
+    final fp = fixedExpression(path, null, fhirVersion());
+    final ExpressionNode expression;
+    try {
+      expression = (await engine()).parse(fp);
+    } on PathEngineException catch (e) {
+      throw SlicingException(
+        'Error processing path expression for discriminator: ${e.message} '
+        "(src = '$fp')",
+      );
+    }
     final found = <DefinitionAt>[];
-    final first = await _definitionAt(slice, path);
+    final first = await _evaluate(
+      expression,
+      slice.definitions,
+      element,
+      null,
+      slice.definitions,
+      dontWalkIntoReferences: dontWalkIntoReferences,
+    );
     if (first != null) found.add(first);
     // A slice typed by a profile (an extension slice, typed by the
-    // extension's definition): the discriminator is read there too.
+    // extension's definition): the discriminator is read there too, from
+    // the profile's root or from the element its profile-element
+    // extension names.
     for (final type in element.types) {
-      for (final profile in type.profiles) {
-        final definitions = await definitionsAt(profile);
+      final profiles = type.node.getChildrenByName('profile');
+      // A JSON primitive's extensions are in its `_profile` partner, at the
+      // same index (R4B json.html 2.6.2.3), which JsonNode does not merge
+      // into the primitive.
+      final partners = type.node.getChildrenByName('_profile');
+      for (final (i, p) in profiles.indexed) {
+        final profile = p.primitiveValue;
+        final definitions =
+            profile == null ? null : await definitionsAt(profile);
         if (definitions == null) {
-          throw SlicingException('Unable to resolve profile $profile');
+          // SD_ED_TYPE_PROFILE_UNKNOWN, given the CanonicalType itself.
+          throw SlicingException(
+            'Unable to resolve profile CanonicalType[$profile]',
+          );
         }
-        final root = rootOf(definitions);
-        if (root == null) continue;
-        final at = await _definitionAt((
-          definitions: definitions,
-          element: root,
-        ), path);
+        final id =
+            _extensionString(p, extProfileElement) ??
+            (i < partners.length
+                ? _extensionString(partners[i], extProfileElement)
+                : null);
+        final ElementNode? start;
+        if (id == null) {
+          start = rootOf(definitions);
+        } else {
+          start = definitions.ordered.lastWhereOrNull((t) => _rawId(t) == id);
+          if (start == null) {
+            // UNABLE_TO_RESOLVE_ELEMENT__IN_PROFILE_, given the
+            // CanonicalType.
+            throw SlicingException(
+              'Unable to resolve element $id in profile '
+              'CanonicalType[$profile]',
+            );
+          }
+        }
+        if (start == null) continue;
+        final at = await _evaluate(
+          expression,
+          definitions,
+          start,
+          null,
+          slice.definitions,
+          dontWalkIntoReferences: dontWalkIntoReferences,
+        );
         if (at != null) found.add(at);
       }
     }
     return found;
   }
 
-  /// The element the FHIRPath [path] reaches from [start], following
-  /// definitions as HL7's FHIRPathEngine.evaluateDefinition does: a name is
-  /// a child of the element (its own, where the definitions expand it; else
-  /// those of its type's profile or type), `extension('url')` an extension
-  /// slice of that url or the extension's own definition, `ofType(T)` the
-  /// choice's type slice, `resolve()` the reference's target profile.
-  Future<DefinitionAt?> _definitionAt(DefinitionAt start, String path) async {
-    var at = start;
-    // The type an ofType() step chose on an element of several types and
-    // no type slice: HL7 carries it in a TypedElementDefinition, whose
-    // getTypes() then gives that type alone.
-    String? onlyType;
-    for (final step in _steps(path)) {
-      // A name step from a sliced element goes on from its first slice
-      // with min > 0 (pickMandatorySlice over getSliceList;
-      // FHIRPATH_DISCRIMINATOR_NAME_ALREADY_SLICED when there is none).
-      // Only the starting element, or one an extension() or ofType() step
-      // reached, can be sliced here: a name step never lands on one.
-      if (!step.contains('(') && Slicing.of(at.element) != null) {
-        final mandatory =
-            _sliceList(
-              at.definitions,
-              at.element,
-            ).where((e) => (e.min ?? 0) > 0).firstOrNull;
-        if (mandatory == null) {
-          throw SlicingException(
-            'Error in discriminator at ${idOf(at.element)}: found a sliced '
-            'element while resolving the fixed value for one of the slices',
-          );
-        }
-        // A new TypedElementDefinition: no type carried over.
-        at = (definitions: at.definitions, element: mandatory);
-        onlyType = null;
-      }
-      if (step == r'$this') continue;
-      final DefinitionAt? next;
-      try {
-        next = await _step(at, step, onlyType: onlyType);
-      } on _NotResolved {
-        return null;
-      }
-      if (next == null) {
-        throw SlicingException(
-          'Error processing path expression for discriminator: unable to '
-          "find $step (src = '$path')",
-        );
-      }
-      final ofType = RegExp(r'^ofType\(([^)]*)\)$').firstMatch(step);
-      onlyType =
-          ofType != null &&
-                  identical(next.element, at.element) &&
-                  at.element.types.length > 1
-              ? ofType.group(1)!.split('.').last
-              : null;
-      at = next;
-    }
-    return at;
-  }
-
-  Future<DefinitionAt?> _step(
-    DefinitionAt at,
-    String step, {
-    String? onlyType,
+  /// HL7's FHIRPathEngine.evaluateDefinition (org.hl7.fhir.core 7.0.2,
+  /// lines 7532-7660): the element [expression] reaches, [profile] the
+  /// structure the step is in, [element] with [type] the
+  /// TypedElementDefinition (a type an ofType() step chose), [source] the
+  /// profile the step before was in. Null where an ofType() step names a
+  /// type the element does not have (okToNotResolve).
+  Future<DefinitionAt?> _evaluate(
+    ExpressionNode expression,
+    Definitions profile,
+    ElementNode element,
+    String? type,
+    Definitions source, {
+    required bool dontWalkIntoReferences,
   }) async {
-    final extension = RegExp(r"^extension\('([^']*)'\)$").firstMatch(step);
-    if (extension != null) {
-      final url = extension.group(1)!;
-      final children = await _childMapChasingTypes(at);
-      if (children != null) {
-        for (final c in children.$2) {
-          if (isSlice(c) &&
-              c.path.endsWith('.extension') &&
-              c.types.any((t) => t.profiles.contains(url))) {
-            return (definitions: children.$1, element: c);
-          }
-        }
-      }
-      final definitions = await definitionsAt(url);
-      final root = definitions == null ? null : rootOf(definitions);
-      return root == null ? null : (definitions: definitions!, element: root);
-    }
-    final ofType = RegExp(r'^(?:ofType|as)\(([^)]*)\)$').firstMatch(step);
-    if (ofType != null) {
-      final type = ofType.group(1)!.split('.').last;
-      final element = at.element;
-      // evaluateDefinition: an element with no type is an error; one whose
-      // types do not include T reaches nothing, and that is no error
-      // (okToNotResolve): this slice has no criterion here.
-      final codes = [for (final t in element.types) t.code];
-      if (codes.isEmpty) {
-        throw SlicingException(
-          'Invalid use of ofType() in discriminator - no type on element '
-          '${idOf(element)}',
-        );
-      }
-      if (!codes.contains(type)) throw const _NotResolved();
-      if (element.path.endsWith('[x]') && type.isNotEmpty) {
-        final name = element.path.substring(
-          element.path.lastIndexOf('.') + 1,
-          element.path.length - 3,
-        );
-        final sliceName = '$name${type[0].toUpperCase()}${type.substring(1)}';
-        for (final c in at.definitions.byId.values) {
-          if (c.path == element.path && sliceNameOf(c) == sliceName) {
-            return (definitions: at.definitions, element: c);
-          }
-        }
-      }
-      return at;
-    }
-    if (step == 'resolve()') {
-      final targets = [
-        for (final t in at.element.types)
-          for (final p in t.node.getChildrenByName('targetProfile'))
-            if (p.primitiveValue case final String v) v,
-      ];
-      if (targets.length != 1) return null;
-      final definitions = await definitionsAt(targets.single);
-      final root = definitions == null ? null : rootOf(definitions);
-      return root == null ? null : (definitions: definitions!, element: root);
-    }
-    // A name: the element's own children, else those of the structure
-    // fetchStructureByType names; the first that matches and is not
-    // itself sliced, so a sliced child gives its first slice
-    // (evaluateDefinition: tailMatches(t, name) && !t.hasSlicing()).
-    var definitions = at.definitions;
-    var children = _childMap(definitions, at.element);
-    if (children.isEmpty) {
-      final reference = at.element.contentReference;
-      if (reference != null) {
-        final target =
-            definitions.byId[reference.substring(reference.indexOf('#') + 1)];
-        children = target == null ? const [] : _childMap(definitions, target);
-      } else {
-        definitions = await _structureByType(at.element, onlyType: onlyType);
-        final root = rootOf(definitions);
-        children = root == null ? const [] : _childMap(definitions, root);
-      }
-    }
-    for (final c in children) {
-      if (_tailMatches(c, step) && Slicing.of(c) == null) {
-        return (definitions: definitions, element: c);
-      }
-    }
-    return null;
-  }
-
-  /// FHIRPathEngine.fetchStructureByType: the profile the element's one
-  /// type names, else that type, in HL7's words when there is none.
-  Future<Definitions> _structureByType(
-    ElementNode element, {
-    String? onlyType,
-  }) async {
-    final types = [
-      for (final t in element.types)
-        if (onlyType == null || t.code == onlyType) t,
+    // makeException: PathEngineException adds where the node starts.
+    SlicingException fail(String message) => SlicingException(
+      '$message'
+      '${PathEngineException.rep(expression.start, expression.toString())}',
+    );
+    // TypedElementDefinition.getTypes: the type chosen, else all.
+    List<ElementType> typesOf(ElementNode e, String? chosen) => [
+      for (final t in e.types)
+        if (chosen == null || t.code == chosen) t,
     ];
-    final id = idOf(element);
-    if (types.isEmpty) {
-      throw SlicingException(
-        'Error in discriminator at $id: no children, no type',
+    var sd = profile;
+    var at = element;
+    var atType = type;
+    ElementNode? focus;
+    String? focusType;
+    var okToNotResolve = false;
+    switch (expression.kind) {
+      case ExpressionNodeKind.name:
+        // From a sliced element, its first slice with min > 0
+        // (pickMandatorySlice).
+        if (Slicing.of(at) != null) {
+          final slice =
+              _sliceList(sd, at).where((e) => (e.min ?? 0) > 0).firstOrNull;
+          if (slice == null) {
+            throw fail(
+              'Error in discriminator at ${_javaId(at)}: found a sliced '
+              'element while resolving the fixed value for one of the slices',
+            );
+          }
+          at = slice;
+          atType = null;
+        }
+        final name = expression.name ?? '';
+        if (name == r'$this') {
+          focus = at;
+          focusType = atType;
+        } else {
+          var children = (await _childMap(sd, at, chaseTypes: false)).$2;
+          if (children.isEmpty) {
+            sd = await _structureByType(at, typesOf(at, atType), fail);
+            final root = rootOf(sd);
+            children =
+                root == null
+                    ? const <ElementNode>[]
+                    : (await _childMap(sd, root, chaseTypes: false)).$2;
+          }
+          for (final c in children) {
+            // A sliced child is passed over, so its first slice is taken.
+            if (_tailMatches(c, name) && Slicing.of(c) == null) {
+              focus = c;
+              break;
+            }
+          }
+        }
+      case ExpressionNodeKind.function:
+        final types = typesOf(at, atType);
+        final id = _javaId(at);
+        switch (expression.name) {
+          case 'resolve':
+            if (types.isEmpty) {
+              throw fail(
+                'Invalid use of resolve() in discriminator - no type on '
+                'element $id',
+              );
+            }
+            if (types.length > 1) {
+              throw fail(
+                'Invalid use of resolve() in discriminator - '
+                '${types.length} possible types on $id (can only be one)',
+              );
+            }
+            // TypeRefComponent.hasTarget: the type's code alone.
+            if (!const [
+              'Reference',
+              'canonical',
+              'CodeableReference',
+            ].contains(types.single.code)) {
+              throw fail(
+                'Invalid use of resolve() in discriminator - type on $id is '
+                'not Reference ${at.types.first.code})',
+              );
+            }
+            final targets = [
+              for (final p in types.single.node.getChildrenByName(
+                'targetProfile',
+              ))
+                p.primitiveValue,
+            ];
+            // More than one is HL7's error. With none, 7.0.2 reads the
+            // first of an empty list and the run stops with
+            // IndexOutOfBoundsException; this reports the count in the
+            // same words instead.
+            if (targets.length != 1) {
+              throw fail(
+                'Invalid use of resolve() in discriminator - '
+                '${targets.length} possible target type profiles on $id '
+                '(can only be one)',
+              );
+            }
+            final url = targets.single;
+            final target = url == null ? null : await definitionsAt(url);
+            final root = target == null ? null : rootOf(target);
+            if (target == null || root == null) {
+              throw fail(
+                'Problem with use of resolve() - profile '
+                '${_canonicals(targets)} on $id could not be resolved',
+              );
+            }
+            sd = target;
+            focus = root;
+          case 'extension':
+            final url =
+                expression.parameters.firstOrNull?.constant?.primitiveValue;
+            final children = (await _childMap(sd, at, chaseTypes: true)).$2;
+            for (final t in children) {
+              if (!t.path.endsWith('.extension') || !isSlice(t)) continue;
+              final profiles = t.types.isEmpty ? null : t.types.first.profiles;
+              var extension =
+                  profiles == null || profiles.isEmpty
+                      ? null
+                      : await definitionsAt(profiles.first);
+              // Up to the profile whose base is Extension itself.
+              while (extension != null &&
+                  _noVersion(extension.baseDefinition) !=
+                      typeCodeCanonical('Extension')) {
+                final base = extension.baseDefinition;
+                extension = base == null ? null : await definitionsAt(base);
+              }
+              if (extension != null && _noVersion(extension.url) == url) {
+                if ((await _childMap(sd, t, chaseTypes: false)).$2.isEmpty) {
+                  sd = extension;
+                }
+                focus = t;
+                break;
+              }
+            }
+            if (focus == null) {
+              throw fail(
+                "Unable to resolve discriminator '$expression' on '$id' "
+                "found in the definitions because the extension '$url' "
+                "wasn't found in the profile '${_noVersion(sd.url)}'",
+              );
+            }
+          case 'ofType':
+            if (at.types.isEmpty) {
+              throw fail(
+                'Invalid use of ofType() in discriminator - no type on '
+                'element $id',
+              );
+            }
+            if (types.any((t) => t.node.getChildByName('code') == null)) {
+              throw fail(
+                'Invalid use of ofType() in discriminator - Type has no '
+                'code on $id',
+              );
+            }
+            // The parameter's name: ofType(FHIR.string) gives FHIR.
+            final named = expression.parameters.firstOrNull?.name;
+            okToNotResolve = true;
+            if (types.any((t) => t.code == named)) {
+              focus = at;
+              focusType = types.length > 1 ? named : atType;
+            }
+          default:
+            throw fail(
+              'Invalid function name ${expression.name}() in discriminator',
+            );
+        }
+      case ExpressionNodeKind.group:
+        throw fail(
+          "Invalid expression syntax in discriminator (group '$expression')",
+        );
+      case ExpressionNodeKind.constant:
+        throw fail('Invalid expression syntax in discriminator (const)');
+      case ExpressionNodeKind.unary:
+      case null:
+        break;
+    }
+    if (focus == null) {
+      if (okToNotResolve) return null;
+      throw fail(
+        "Unable to resolve discriminator in definitions: '$expression' in "
+        "profile '${_noVersion(source.url)}' on element '${_javaId(at)}', "
+        "looking in profile '${_noVersion(profile.url)}'",
       );
     }
+    var next = expression.inner;
+    // On a reference, a profile discriminator stays on the Reference.
+    if (dontWalkIntoReferences &&
+        typesOf(focus, focusType).any((t) => t.code == 'Reference') &&
+        next != null &&
+        next.kind == ExpressionNodeKind.name &&
+        next.name == 'reference') {
+      next = next.inner;
+    }
+    if (next == null) return (definitions: sd, element: focus);
+    return _evaluate(
+      next,
+      sd,
+      focus,
+      focusType,
+      profile,
+      dontWalkIntoReferences: dontWalkIntoReferences,
+    );
+  }
+
+  /// FHIRPathEngine.fetchStructureByType: the profile [element]'s one type
+  /// names, else that type; null where none is found. The errors are
+  /// [fail]'s, with HL7's place in the discriminator.
+  Future<Definitions> _structureByType(
+    ElementNode element,
+    List<ElementType> types,
+    SlicingException Function(String message) fail,
+  ) async {
+    final id = _javaId(element);
+    if (types.isEmpty) {
+      throw fail('Error in discriminator at $id: no children, no type');
+    }
     if (types.length > 1) {
-      throw SlicingException(
+      throw fail(
         'Error in discriminator at $id: no children, ${types.length} types',
       );
     }
     final profiles = types.single.profiles;
     if (profiles.length > 1) {
-      throw SlicingException(
+      throw fail(
         'Error in discriminator at $id: no children, ${profiles.length} '
         'type profiles',
       );
     }
-    final url =
-        profiles.isEmpty
-            ? typeCodeCanonical(types.single.code)
-            : profiles.single;
-    final definitions = await definitionsAt(url);
-    if (definitions == null) {
-      // FHIRPATH_RESOLVE_DISCRIMINATOR_CANT_FIND, with the type's profile
-      // list as HL7 formats it.
-      throw SlicingException(
-        'Problem with use of resolve() - profile [${profiles.join(', ')}] '
-        'on $id could not be resolved',
+    final found = await definitionsAt(
+      profiles.isEmpty ? typeCodeCanonical(types.single.code) : profiles.single,
+    );
+    if (found == null) {
+      // FHIRPATH_RESOLVE_DISCRIMINATOR_CANT_FIND, given the element's first
+      // type's profiles.
+      throw fail(
+        'Problem with use of resolve() - profile '
+        '${_canonicals(element.types.first.profiles)} on $id could not be '
+        'resolved',
       );
     }
-    return definitions;
-  }
-
-  /// ProfileUtilities.getChildMap with chaseTypes: the element's own
-  /// children, else those of its type's profile or its type (Element when
-  /// it has several types); null where HL7 throws.
-  Future<(Definitions, List<ElementNode>)?> _childMapChasingTypes(
-    DefinitionAt at,
-  ) async {
-    final own = _childMap(at.definitions, at.element);
-    if (own.isNotEmpty) return (at.definitions, own);
-    final reference = at.element.contentReference;
-    if (reference != null) {
-      final target =
-          at.definitions.byId[reference.substring(reference.indexOf('#') + 1)];
-      return target == null
-          ? null
-          : (at.definitions, _childMap(at.definitions, target));
-    }
-    final types = at.element.types;
-    if (types.isEmpty) return null;
-    final String url;
-    if (types.length > 1) {
-      url = typeCodeCanonical('Element');
-    } else if (types.single.profiles.length > 1) {
-      return null;
-    } else {
-      url =
-          types.single.profiles.isEmpty
-              ? typeCodeCanonical(types.single.code)
-              : types.single.profiles.single;
-    }
-    final definitions = await definitionsAt(url);
-    final root = definitions == null ? null : rootOf(definitions);
-    if (root == null) return null;
-    return (definitions!, _childMap(definitions, root));
-  }
-
-  /// [path] split into its steps, at the dots outside brackets and quotes.
-  List<String> _steps(String path) {
-    final steps = <String>[];
-    final current = StringBuffer();
-    var depth = 0;
-    var quoted = false;
-    for (var i = 0; i < path.length; i++) {
-      final c = path[i];
-      if (c == "'" && (i == 0 || path[i - 1] != r'\')) quoted = !quoted;
-      if (!quoted && c == '(') depth++;
-      if (!quoted && c == ')') depth--;
-      if (c == '.' && depth == 0 && !quoted) {
-        steps.add(current.toString());
-        current.clear();
-      } else {
-        current.write(c);
-      }
-    }
-    if (current.isNotEmpty) steps.add(current.toString());
-    return steps;
+    return found;
   }
 
   // -----------------------------------------------------------------------
@@ -909,26 +1138,37 @@ bool _isHl7Whitespace(int c) =>
       0x202F, 0x205F, 0x3000,
     }.contains(c);
 
-/// ProfileUtilities.getChildMap without chasing types: the elements after
-/// [element], in [definitions]' order, whose path is directly inside its
-/// path, up to the first that is not inside it (its slices included, each
-/// followed by its own).
-List<ElementNode> _childMap(Definitions definitions, ElementNode element) {
-  final list = definitions.ordered;
-  final start = list.indexWhere((e) => identical(e, element));
-  final from =
-      start >= 0 ? start : list.indexWhere((e) => idOf(e) == idOf(element));
-  if (from < 0) return const [];
-  final path = element.path;
-  return [
-    for (final e in list
-        .skip(from + 1)
-        .takeWhile(
-          (e) => e.path.startsWith('$path.'),
-        ))
-      if (!e.path.substring(path.length + 1).contains('.')) e,
-  ];
+/// The value of [node]'s extension [url], where it has one with a value.
+String? _extensionString(FhirNode node, String url) {
+  for (final e in node.getChildrenByName('extension')) {
+    if (e.getChildByName('url')?.primitiveValue == url) {
+      for (final v in e.getChildrenByName('value')) {
+        if (v.primitiveValue case final String value) return value;
+      }
+    }
+  }
+  return null;
 }
+
+/// [element]'s id as ElementDefinition.getId() gives it: null for none.
+String? _rawId(ElementNode element) =>
+    element.node.getChildByName('id')?.primitiveValue;
+
+/// A Java `List<CanonicalType>` as it prints: `[CanonicalType[url], ...]`.
+String _canonicals(List<String?> urls) =>
+    '[${urls.map((u) => 'CanonicalType[$u]').join(', ')}]';
+
+/// [url] without its `|version`, as StructureDefinition.getUrl() gives it.
+String _noVersion(String? url) {
+  if (url == null) return 'null';
+  final bar = url.indexOf('|');
+  return bar < 0 ? url : url.substring(0, bar);
+}
+
+/// [element]'s id as Java prints ElementDefinition.getId(): null when it
+/// has none.
+String _javaId(ElementNode element) =>
+    element.node.getChildByName('id')?.primitiveValue ?? 'null';
 
 /// ProfileUtilities.getSliceList: the elements after [element] with its
 /// path, up to the first whose path is not its own or inside it.
@@ -963,10 +1203,4 @@ bool _tailMatches(ElementNode element, String step) {
     return tail.startsWith(step);
   }
   return element.path.endsWith('[x]') && tail.startsWith(step);
-}
-
-/// An ofType() step whose type the element does not have: the path
-/// reaches nothing, and HL7 lets it (evaluateDefinition, okToNotResolve).
-class _NotResolved implements Exception {
-  const _NotResolved();
 }

@@ -1,5 +1,104 @@
 # fhir_validation
 
+## [0.13.28]
+
+- A discriminator is read through a profile's elements as HL7's
+  ProfileUtilities.getChildMap (org.hl7.fhir.core 7.0.2 and 7.0.10) finds their
+  children: kept by element id for the run, once with types chased and
+  once without, so where a snapshot repeats an id the first element
+  looked up gives the others its children. In colonoscopyreport.no#0.7.4
+  KRGLesion the code of four component slices (Morphology,
+  TissueRemovingMethod, EndoscopicalRemoved, SentToPathologist) carries
+  the id Observation.component.code, and HL7 reads all four with the
+  first one's (Morphology's) coding pattern. Measured with validator_cli
+  7.0.2 on KRGLesion: a component coded for TissueRemovingMethod matches
+  no slice (before, this validator matched it and reported its
+  valueString as "Element not found"); one coded for Morphology matches
+  four slices and gets three "matches more than one slice" errors; one
+  coded for Size, whose code has its own id, matches Size. Nothing is
+  kept under the id of an element whose contentReference is followed,
+  and what is kept under an id, an empty list too, is used before any
+  contentReference is looked at.
+- getChildMap is ported whole for discriminators: a contentReference is
+  followed only when the next snapshot element does not walk into the
+  element (a slice of a contentReference element followed by another
+  slice of it has no children and no type); a followed one gives its
+  target's children with the target's type chased, kept under the
+  target's id, the target looked up in this profile or, for `url#id`,
+  in the one named; a missing target, a type profile or type that
+  cannot be found, and several type profiles are errors in HL7's words.
+  A contentReference that leads back to itself is an error here; HL7
+  recurses until validator_cli dies with StackOverflowError.
+- FHIRPathEngine.evaluateDefinition is ported for discriminators, with
+  one known difference (below: a non-constant extension() url). The
+  discriminator is parsed with the FHIRPath engine, after
+  FHIRPathExpressionFixer, and walked node by node as HL7 walks it; one
+  that does not parse is HL7's "Error processing path expression for
+  discriminator" with the parser's message. Each step goes on in the
+  structure evaluateDefinition carries (the profile, changed only where
+  a name step fetches its type, resolve() reaches a target, or an
+  extension slice with no children of its own is read in the
+  extension's definition). resolve() with no type, several types, a type
+  that is not a Reference (named by the element's first declared type),
+  several target profiles or a target not found; ofType() with no type
+  or a type with no code; a function other than resolve(), extension()
+  and ofType() (where(), first(), as(), an indexer); an extension() that
+  finds no slice; a group; a constant (a string, number, date, `true`,
+  `{}`, `%resource`); and a name that finds nothing (which names the
+  profile the step before was in and the one it looked in) are each
+  HL7's error, ending with HL7's place in the discriminator,
+  "(@char N)". ofType() keeps the choice element, typed, and a profile
+  discriminator does not walk into Reference.reference. A Java list of
+  profiles prints as Java prints it, `[CanonicalType[url]]`.
+- A slice typed by a profile whose
+  elementdefinition-profile-element extension names an element reads the
+  discriminator from that element; one not in the profile is HL7's
+  "Unable to resolve element X in profile CanonicalType[url]". The
+  extension is read from the JSON `_profile` partner, which JsonNode does
+  not merge into the primitive.
+- resolve() on a Reference with no target profile is "0 possible target
+  type profiles ... (can only be one)". HL7 reads the first of the empty
+  list and stops the whole run (IndexOutOfBoundsException).
+- Every error above is measured with validator_cli 7.0.2, on 24
+  profiles built for them, besides the six of the last change; this
+  validator gives HL7's text on each. Not measured: the
+  pickMandatorySlice error (a well-formed resliced profile never reaches
+  it in HL7) and Reference.reference (see below).
+- validator_cli 7.0.2's jar is built on org.hl7.fhir.core 7.0.10 (its
+  manifest lists the 7.0.10 jars), not core 7.0.2 as this changelog and
+  the code's comments have said. The methods this release ports
+  (evaluateDefinition, getChildMap, fetchStructureByType,
+  pickMandatorySlice, tailMatches, getSliceList) are the same in both;
+  getCriteriaForDiscriminator only caches its parse in 7.0.10.
+- Needs fhir_path 0.15.16, whose parser is org.hl7.fhir.core 7.0.10's:
+  it places each step and names an unknown function as HL7's does, and
+  groups and prints a discriminator as HL7's does. Measured with
+  validator_cli on five more profiles, each a test that fails with
+  fhir_path 0.15.15: a group of two comparisons is reported with no
+  place; a step on a second line is "(@line 2 char 2)"; `-1 + 2` is the
+  group '(-1) + 2'; `nosuch = -1` is a name that finds nothing,
+  printed 'nosuch = (-1)'; a wrong parameter count is placed where the
+  function starts (Error @1, 11).
+- `extension(url).value`, whose url is not a string constant, is here
+  "the extension 'null' wasn't found in the profile"; validator_cli 7.0.2
+  stops the whole run with a NullPointerException.
+- Known, not changed: a profile discriminator whose path has a function
+  (`$this.reference.resolve()`) is "not supported" here; HL7 evaluates
+  it and, with the target not found, reports only that no slice
+  matched. A profile that puts a reslice before the sliced element's
+  children is HL7's "Slice encountered midway through set" and stops
+  its run; here it is read.
+- "Could not match discriminator" with one discriminator prints it in
+  brackets, as HL7 passes its set of discriminators.
+- HL7 validator suite (fhir-test-cases 876e36e): every step and count
+  as in 0.13.27. Texts that change, all in messages HL7 does not report:
+  sdc-inv-1's two "Problem with use of resolve()" slicing errors list
+  the profile as `[CanonicalType[...]]` and end with "(@char 1)"; and,
+  from fhir_path 0.15.15, constraints and slicing expressions that
+  cannot be evaluated give the place in the expression where the
+  problem is, not "(@char 1)", and an unknown function is "not a known
+  function name".
+
 ## [0.13.27]
 
 - A slice picked by profile (a `profile` discriminator) holds a

@@ -1,6 +1,6 @@
 name: fhir_validation
 description: FHIR resource validation against StructureDefinitions (structure, cardinality, bindings, extensions, invariants) for every FHIR version, over the fhir_node reflection contract.
-version: 0.13.27
+version: 0.13.28
 homepage: https://www.fhirfli.dev/
 repository: https://github.com/fhir-fli/fhir_validation
 issue_tracker: https://github.com/fhir-fli/fhir_validation/issues
@@ -19,7 +19,7 @@ dependencies:
   characters: ^1.4.0
   collection: ^1.19.1
   fhir_node: ^0.6.3
-  fhir_path: ^0.15.14
+  fhir_path: ^0.15.16
   http: ^1.6.0
   # Narrative, read for the references it makes (internal_references.dart).
   xml: '>=6.6.1 <8.0.0'
@@ -29,9 +29,9 @@ dev_dependencies:
   # version's FHIRPath binding, which the JSON test model has none of.
   # Typed definitions (a StructureDefinition built by the R4B model), which
   # a cache may hold in place of JSON ones.
-  fhir_r4: ^0.15.3
-  fhir_r4_validation: ^0.15.0
+  fhir_r4: ^0.16.0
+  fhir_r4_validation: ^0.16.0
   # The R5 model, for HL7's validator test suite (tool/hl7_test_cases).
-  fhir_r5_validation: ^0.15.1
+  fhir_r5_validation: ^0.16.0
   test: ^1.29.0
   very_good_analysis: ^10.1.0
