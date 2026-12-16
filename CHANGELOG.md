@@ -29,8 +29,9 @@
   cannot be found, and several type profiles are errors in HL7's words.
   A contentReference that leads back to itself is an error here; HL7
   recurses until validator_cli dies with StackOverflowError.
-- FHIRPathEngine.evaluateDefinition is ported whole for discriminators.
-  The discriminator is parsed with the FHIRPath engine, after
+- FHIRPathEngine.evaluateDefinition is ported for discriminators, with
+  one known difference (below: a non-constant extension() url). The
+  discriminator is parsed with the FHIRPath engine, after
   FHIRPathExpressionFixer, and walked node by node as HL7 walks it; one
   that does not parse is HL7's "Error processing path expression for
   discriminator" with the parser's message. Each step goes on in the
@@ -69,8 +70,18 @@
   (evaluateDefinition, getChildMap, fetchStructureByType,
   pickMandatorySlice, tailMatches, getSliceList) are the same in both;
   getCriteriaForDiscriminator only caches its parse in 7.0.10.
-- Needs fhir_path 0.15.15, whose parser places each step and names an
-  unknown function as HL7's does.
+- Needs fhir_path 0.15.16, whose parser is org.hl7.fhir.core 7.0.10's:
+  it places each step and names an unknown function as HL7's does, and
+  groups and prints a discriminator as HL7's does. Measured with
+  validator_cli on five more profiles, each a test that fails with
+  fhir_path 0.15.15: a group of two comparisons is reported with no
+  place; a step on a second line is "(@line 2 char 2)"; `-1 + 2` is the
+  group '(-1) + 2'; `nosuch = -1` is a name that finds nothing,
+  printed 'nosuch = (-1)'; a wrong parameter count is placed where the
+  function starts (Error @1, 11).
+- `extension(url).value`, whose url is not a string constant, is here
+  "the extension 'null' wasn't found in the profile"; validator_cli 7.0.2
+  stops the whole run with a NullPointerException.
 - Known, not changed: a profile discriminator whose path has a function
   (`$this.reference.resolve()`) is "not supported" here; HL7 evaluates
   it and, with the target not found, reports only that no slice

@@ -3526,12 +3526,66 @@ void main() {
             'The name nosuch is not a known function name (src = '
             "'reference.nosuch()')",
       ),
+      // fhir_path 0.15.16 parses as org.hl7.fhir.core 7.0.10 does; each
+      // expected text is validator_cli's for the same profile.
+      (
+        'a group of two comparisons prints with no place',
+        'Observation.hasMember',
+        "nosuch = 'a' and display = 'b'",
+        {},
+        [],
+        'Invalid expression syntax in discriminator (group '
+            "'(nosuch = 'a') and (display = 'b')')",
+      ),
+      (
+        'a step on a second line is placed by line and char',
+        'Observation.component',
+        'code\n.nonexistent',
+        {},
+        [],
+        "Unable to resolve discriminator in definitions: 'nonexistent' in "
+            "profile '$base/c-newline' on element "
+            "'Observation.component.code', looking in profile "
+            "'$base/c-newline' (@line 2 char 2)",
+      ),
+      (
+        'a sign is grouped with its number before the operator',
+        'Observation.hasMember',
+        '-1 + 2',
+        {},
+        [],
+        "Invalid expression syntax in discriminator (group '(-1) + 2') "
+            '(@char 3)',
+      ),
+      (
+        'a signed number after an operator stays with it',
+        'Observation.hasMember',
+        'nosuch = -1',
+        {},
+        [],
+        "Unable to resolve discriminator in definitions: 'nosuch = (-1)' "
+            "in profile '$base/c-neg-operand' on element "
+            "'Observation.hasMember:A', looking in profile "
+            "'$base/c-neg-operand' (@char 1)",
+      ),
+      (
+        'a wrong parameter count is placed where the function starts',
+        'Observation.hasMember',
+        'reference.substring()',
+        {},
+        [],
+        'Error processing path expression for discriminator: Error @1, 11: '
+            'The function "substring" requires between 1 and 2 parameters '
+            "(src = 'reference.substring()')",
+      ),
     ];
     for (final (i, (what, sliced, discriminator, slice, extra, _))
         in cases.indexed) {
       final name = switch (what) {
         'extension() with no slice of that url' => 'c-no-extension',
         'a signed number reaches nothing' => 'c-signed',
+        'a step on a second line is placed by line and char' => 'c-newline',
+        'a signed number after an operator stays with it' => 'c-neg-operand',
         _ => 'c$i',
       };
       profile(name, sliced, discriminator, slice: slice, extra: extra);
@@ -3541,6 +3595,8 @@ void main() {
         final name = switch (what) {
           'extension() with no slice of that url' => 'c-no-extension',
           'a signed number reaches nothing' => 'c-signed',
+          'a step on a second line is placed by line and char' => 'c-newline',
+          'a signed number after an operator stays with it' => 'c-neg-operand',
           _ => 'c$i',
         };
         final body =
