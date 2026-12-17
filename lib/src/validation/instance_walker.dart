@@ -2944,6 +2944,54 @@ class _Walker {
         await _bindCoded(definitions, element, type, item);
       }
     }
+    if (type == 'Extension' && _does(InstanceCheck.extensions)) {
+      _extensionMaximum(owner, property, items);
+    }
+  }
+
+  /// Each extension in [items], the values of [owner]'s `extension` or
+  /// `modifierExtension` [property], used no more often than its own
+  /// definition's root element allows. R4B defining-extensions.html
+  /// 2.5.1.3 (read 2026-12-16): "The cardinality constraints asserted by
+  /// the extension definition itself apply to any contexts where the
+  /// extension is used", and "If the Extension maximum cardinality is 1,
+  /// then the extension is only allowed once on any element on which it
+  /// appears". The minimum binds only where a profile uses the extension;
+  /// the maximum holds wherever it appears. HL7's validator (7.0.2 and
+  /// 7.0.10) does not check it (fhir-fli/fhir_validation#35); the message
+  /// is its Validation_VAL_Profile_Maximum. Only extensions whose
+  /// definition was found ([_extension]) are counted, by url without its
+  /// version. A profile slice that also limits the extension says so in
+  /// its own words ([_sliceCardinality]); both rules are broken, and both
+  /// are reported.
+  void _extensionMaximum(
+    ObjectNode owner,
+    PropertyNode property,
+    List<Node> items,
+  ) {
+    final counts = <String, (int, Definitions)>{};
+    for (final item in items) {
+      if (item is! ObjectNode) continue;
+      final definitions = _extensionOf[item];
+      final url = _property(item, 'url');
+      if (definitions == null || url is! String) continue;
+      final bare = url.contains('|') ? url.substring(0, url.indexOf('|')) : url;
+      final (count, _) = counts[bare] ?? (0, definitions);
+      counts[bare] = (count + 1, definitions);
+    }
+    counts.forEach((url, entry) {
+      final (count, definitions) = entry;
+      final max = definitions.elements['Extension']?.max;
+      final limit = max == null || max == '*' ? null : int.tryParse(max);
+      if (limit != null && count > limit) {
+        _error(
+          owner,
+          '${owner.path}.${property.key?.value}:$url: max allowed = $limit, '
+          'but found $count (from ${definitions.url ?? url})',
+          null,
+        );
+      }
+    });
   }
 
   /// Resource [item], held in [element] (contained, a Bundle entry, a

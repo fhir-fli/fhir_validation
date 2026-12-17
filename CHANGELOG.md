@@ -1,5 +1,32 @@
 # fhir_validation
 
+## [0.13.29]
+
+- An extension used on one element more often than its own definition's
+  root element allows is an error: R4B defining-extensions.html 2.5.1.3,
+  "The cardinality constraints asserted by the extension definition itself
+  apply to any contexts where the extension is used", and "If the
+  Extension maximum cardinality is 1, then the extension is only allowed
+  once on any element on which it appears". It holds with no profile in
+  play, unlike the minimum. Counted per element and per url (version
+  left out), for `extension` and `modifierExtension` each, over the
+  extensions whose definition was found. The message is HL7's
+  Validation_VAL_Profile_Maximum wording, naming the element, the
+  extension and the definition. HL7's validator_cli (7.0.2 and 7.0.10)
+  does not make this check (fhir-fli/fhir_validation#35;
+  hapifhir/org.hl7.fhir.core#1602, closed stale).
+- A definition whose root allows 0 is broken by a single use. A profile
+  slice that also limits the extension is reported in its own words as
+  before; both maximums are said.
+- HL7's own content breaks the rule, and is now reported: in the 3,022
+  R4B examples, 228 elements of 28 profiles give
+  elementdefinition-translatable twice; in HL7's validator test suite
+  (876e36e), 4 cases change verdict (ips-link, textLink twice on one
+  Narrative; three content-reference-profile profiles, translatable
+  twice). Both extensions are 0..1 in hl7.fhir.uv.extensions.r4 5.3.0 and
+  5.4.1. Reported as an error, the spec's rule, by the project's
+  decision (2026-12-16).
+
 ## [0.13.28]
 
 - A discriminator is read through a profile's elements as HL7's
