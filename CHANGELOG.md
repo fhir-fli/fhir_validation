@@ -1,5 +1,21 @@
 # fhir_validation
 
+## [0.13.29]
+
+- An extension used on one element more often than its own definition's
+  root element allows is an error: R4B defining-extensions.html 2.5.1.3,
+  "The cardinality constraints asserted by the extension definition itself
+  apply to any contexts where the extension is used", and "If the
+  Extension maximum cardinality is 1, then the extension is only allowed
+  once on any element on which it appears". It holds with no profile in
+  play, unlike the minimum. Counted per element and per url (version
+  left out), for `extension` and `modifierExtension` each, over the
+  extensions whose definition was found. The message is HL7's
+  Validation_VAL_Profile_Maximum wording, naming the element, the
+  extension and the definition. HL7's validator_cli (7.0.2 and 7.0.10)
+  does not make this check (fhir-fli/fhir_validation#35;
+  hapifhir/org.hl7.fhir.core#1602, closed stale).
+
 ## [0.13.28]
 
 - A discriminator is read through a profile's elements as HL7's
