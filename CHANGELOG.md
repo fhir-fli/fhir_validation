@@ -15,6 +15,17 @@
   extension and the definition. HL7's validator_cli (7.0.2 and 7.0.10)
   does not make this check (fhir-fli/fhir_validation#35;
   hapifhir/org.hl7.fhir.core#1602, closed stale).
+- A definition whose root allows 0 is broken by a single use. A profile
+  slice that also limits the extension is reported in its own words as
+  before; both maximums are said.
+- HL7's own content breaks the rule, and is now reported: in the 3,022
+  R4B examples, 228 elements of 28 profiles give
+  elementdefinition-translatable twice; in HL7's validator test suite
+  (876e36e), 4 cases change verdict (ips-link, textLink twice on one
+  Narrative; three content-reference-profile profiles, translatable
+  twice). Both extensions are 0..1 in hl7.fhir.uv.extensions.r4 5.3.0 and
+  5.4.1. Reported as an error, the spec's rule, by the project's
+  decision (2026-12-16).
 
 ## [0.13.28]
 

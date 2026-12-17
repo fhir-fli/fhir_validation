@@ -76,6 +76,58 @@ void main() {
   final once = define('once', '1');
   final twice = define('twice', '2');
   final many = define('many', '*');
+  final never = define('never', '0');
+
+  /// A Patient profile slicing `extension` with one slice, [slice], typed
+  /// to [extension], allowing it at most [max] times.
+  String profile(String name, String extension, String max) {
+    final url = 'http://example.org/StructureDefinition/$name';
+    final sd =
+        fhirJsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Patient.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final elements =
+        ((sd['snapshot'] as Map<String, dynamic>)['element'] as List)
+            .cast<Map<String, dynamic>>();
+    final at = elements.indexWhere((e) => e['id'] == 'Patient.extension');
+    elements[at]['slicing'] = {
+      'discriminator': [
+        {'type': 'value', 'path': 'url'},
+      ],
+      'rules': 'open',
+    };
+    elements.insert(at + 1, {
+      'id': 'Patient.extension:s',
+      'path': 'Patient.extension',
+      'sliceName': 's',
+      'min': 0,
+      'max': max,
+      'base': {'path': 'DomainResource.extension', 'min': 0, 'max': '*'},
+      'type': [
+        {
+          'code': 'Extension',
+          'profile': [extension],
+        },
+      ],
+    });
+    cache.see(
+      JsonNode.resource(
+        sd
+          ..['url'] = url
+          ..['name'] = name
+          ..['derivation'] = 'constraint'
+          ..['baseDefinition'] =
+              'http://hl7.org/fhir/StructureDefinition/Patient'
+          ..remove('differential'),
+      ),
+    );
+    return url;
+  }
+
+  final slicedOnce = profile('sliced-once', once, '1');
 
   const engine = FhirValidationEngine(r4Validation);
   Future<List<String>> errors(Map<String, dynamic> resource) async {
@@ -89,8 +141,8 @@ void main() {
     ];
   }
 
-  // One expected message, as written in the test.
-  String maximum(String message) => message;
+  // An expected message, written over two lines.
+  String message(String text) => text;
 
   List<Map<String, dynamic>> uses(String url, int n) => [
     for (var i = 0; i < n; i++) {'url': url, 'valueString': 'v$i'},
@@ -107,7 +159,7 @@ void main() {
 
   test('defined 0..1, used twice: an error naming the extension', () async {
     expect(await errors(patient(uses(once, 2))), [
-      maximum(
+      message(
         'Patient: Patient.extension:$once: max allowed = 1, but found 2 '
         '(from $once|4.3.0)',
       ),
@@ -117,7 +169,7 @@ void main() {
   test('defined 0..2: twice is allowed, three times is not', () async {
     expect(await errors(patient(uses(twice, 2))), isEmpty);
     expect(await errors(patient(uses(twice, 3))), [
-      maximum(
+      message(
         'Patient: Patient.extension:$twice: max allowed = 2, but found 3 '
         '(from $twice|4.3.0)',
       ),
@@ -154,11 +206,79 @@ void main() {
         ],
       }),
       [
-        maximum(
+        message(
           'Patient.name[0]: Patient.name[0].extension:$once: max allowed = 1, '
           'but found 2 (from $once|4.3.0)',
         ),
       ],
     );
   });
+
+  test('defined 0..0: used once is an error', () async {
+    expect(await errors(patient(uses(never, 1))), [
+      message(
+        'Patient: Patient.extension:$never: max allowed = 0, but found 1 '
+        '(from $never|4.3.0)',
+      ),
+    ]);
+  });
+
+  test('a modifierExtension is counted on its own property', () async {
+    expect(
+      await errors({
+        'resourceType': 'Patient',
+        'extension': uses(once, 1),
+        'modifierExtension': uses(once, 1),
+      }),
+      isNot(contains(contains('max allowed'))),
+    );
+  });
+
+  test('on a primitive value too', () async {
+    expect(
+      await errors({
+        'resourceType': 'Patient',
+        'birthDate': '1970-01-01',
+        '_birthDate': {'extension': uses(once, 2)},
+      }),
+      contains(contains('extension:$once: max allowed = 1, but found 2')),
+    );
+  });
+
+  test('a url with a version is the same extension as the bare url', () async {
+    expect(
+      await errors(
+        patient([
+          ...uses(once, 1),
+          {'url': '$once|4.3.0', 'valueString': 'x'},
+        ]),
+      ),
+      contains(contains('extension:$once: max allowed = 1, but found 2')),
+    );
+  });
+
+  test(
+    'a profile slice that also limits it: both rules are reported',
+    () async {
+      // The extension's definition allows 1, and so does the profile's
+      // slice: each maximum is broken, and each says so in its own words
+      // (the slice's is HL7's Validation_VAL_Profile_Maximum on the slice).
+      final found = await errors({
+        ...patient(uses(once, 2)),
+        'meta': {
+          'profile': [slicedOnce],
+        },
+      });
+      expect(found.where((e) => e.contains('max allowed')), [
+        message(
+          'Patient: Patient.extension:$once: max allowed = 1, but found 2 '
+          '(from $once|4.3.0)',
+        ),
+        message(
+          'Patient: Patient.extension:s: max allowed = 1, but found 2 '
+          '(from $slicedOnce|4.3.0)',
+        ),
+      ]);
+    },
+  );
 }

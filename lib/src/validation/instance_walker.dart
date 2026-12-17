@@ -2961,13 +2961,14 @@ class _Walker {
   /// 7.0.10) does not check it (fhir-fli/fhir_validation#35); the message
   /// is its Validation_VAL_Profile_Maximum. Only extensions whose
   /// definition was found ([_extension]) are counted, by url without its
-  /// version.
+  /// version. A profile slice that also limits the extension says so in
+  /// its own words ([_sliceCardinality]); both rules are broken, and both
+  /// are reported.
   void _extensionMaximum(
     ObjectNode owner,
     PropertyNode property,
     List<Node> items,
   ) {
-    if (items.length < 2) return;
     final counts = <String, (int, Definitions)>{};
     for (final item in items) {
       if (item is! ObjectNode) continue;
