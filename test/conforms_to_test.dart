@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:fhir_node/fhir_node.dart';
-import 'package:fhir_path/fhir_path.dart' show PathEngineException;
+import 'package:fhir_path/fhir_path.dart'
+    show IEvaluationContext, PathEngineException;
 import 'package:fhir_r4_validation/fhir_r4_validation.dart' show r4Validation;
+import 'package:fhir_r5_validation/fhir_r5_validation.dart' show r5Validation;
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:http/http.dart' show ClientException, Response;
 import 'package:http/testing.dart';
@@ -45,6 +47,8 @@ void main() {
   const born = 'http://example.org/StructureDefinition/patient-born';
   // A Patient profile whose own constraint asks conformsTo(born).
   const asksBorn = 'http://example.org/StructureDefinition/patient-asks-born';
+  // A Patient profile whose own constraint asks conformsTo() of itself.
+  const asksItself = 'http://example.org/StructureDefinition/patient-self';
 
   Map<String, dynamic> patientProfile(
     String url,
@@ -84,6 +88,24 @@ void main() {
                 'severity': 'error',
                 'human': 'conforms to patient-born',
                 'expression': "conformsTo('$born')",
+              },
+            ],
+          },
+        ]),
+      ),
+    )
+    ..see(
+      JsonNode.resource(
+        patientProfile(asksItself, [
+          {
+            'id': 'Patient',
+            'path': 'Patient',
+            'constraint': [
+              {
+                'key': 'self-1',
+                'severity': 'error',
+                'human': 'conforms to itself',
+                'expression': "conformsTo('$asksItself')",
               },
             ],
           },
@@ -139,7 +161,7 @@ void main() {
       test('testConformsTo3: a url that is no profile is an error', () async {
         await expectLater(
           evaluate(build(example), "conformsTo('http://trash')"),
-          throwsA(isA<PathEngineException>()),
+          throwsA(_unresolvable('http://trash')),
         );
       });
 
@@ -172,17 +194,70 @@ void main() {
             ['false'],
           );
         });
+        test('a primitive is checked for its type and value', () async {
+          const code = 'http://hl7.org/fhir/StructureDefinition/code';
+          const string = 'http://hl7.org/fhir/StructureDefinition/string';
+          expect(
+            await evaluate(build(example), "gender.conformsTo('$code')"),
+            ['true'],
+          );
+          expect(
+            await evaluate(
+              build(example),
+              "name.first().given.first().conformsTo('$string')",
+            ),
+            ['true'],
+          );
+          // Not of the profile's type (HL7 VALIDATION_VAL_PROFILE_WRONGTYPE).
+          expect(
+            await evaluate(build(example), "gender.conformsTo('$string')"),
+            ['false'],
+          );
+        });
+
+        test('a primitive that carries extensions cannot be checked', () async {
+          // birthDate carries patient-birthTime (_birthDate), allowed only on
+          // Patient.birthDate: out of the Patient that cannot be judged.
+          await expectLater(
+            evaluate(
+              build(example),
+              "birthDate.conformsTo('http://hl7.org/fhir/StructureDefinition/date')",
+            ),
+            throwsA(isA<ConformanceUncheckable>()),
+          );
+        });
+
+        test('a backbone element has no type to check it as', () async {
+          await expectLater(
+            evaluate(
+              build(example),
+              "contact.first().conformsTo('$patient')",
+            ),
+            throwsA(isA<ConformanceUncheckable>()),
+          );
+        });
       } else {
         // In plain JSON a part is typed by its element's name only (`name`),
         // which names no definition: it cannot be checked, which is not
         // the same as failing.
-        test('a part with no type of its own is an error, not false', () async {
+        test('a primitive of plain JSON cannot be checked', () async {
+          // JsonNode types it by its JSON value: `string` for a date.
+          await expectLater(
+            evaluate(
+              build(example),
+              "gender.conformsTo('http://hl7.org/fhir/StructureDefinition/string')",
+            ),
+            throwsA(isA<ConformanceUncheckable>()),
+          );
+        });
+
+        test('a part with no type of its own cannot be checked', () async {
           await expectLater(
             evaluate(
               build(example),
               "name.first().conformsTo('http://hl7.org/fhir/StructureDefinition/HumanName')",
             ),
-            throwsA(isA<PathEngineException>()),
+            throwsA(isA<ConformanceUncheckable>()),
           );
         });
       }
@@ -199,7 +274,7 @@ void main() {
           "conformsTo('$born')",
           resources: offline,
         ),
-        throwsA(isA<PathEngineException>()),
+        throwsA(_unresolvable(born)),
       );
     });
 
@@ -218,7 +293,7 @@ void main() {
           "conformsTo('$born')",
           resources: unreachable,
         ),
-        throwsA(isA<PathEngineException>()),
+        throwsA(_unresolvable(born)),
       );
       expect(asked, greaterThan(0));
     });
@@ -234,17 +309,90 @@ void main() {
           "conformsTo('$born')",
           resources: missing,
         ),
-        throwsA(isA<PathEngineException>()),
+        throwsA(_unresolvable(born)),
       );
+    });
+  });
+
+  group('a profile whose constraint asks conformsTo() of itself', () {
+    test('cannot be answered, and says so at once', () async {
+      final watch = Stopwatch()..start();
+      await expectLater(
+        evaluate(JsonNode.resource(example), "conformsTo('$asksItself')"),
+        throwsA(
+          isA<ConformanceUncheckable>().having(
+            (e) => e.message,
+            'message',
+            contains('asks itself again'),
+          ),
+        ),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    });
+  });
+
+  test('the host changes nothing but conformsTo() in check()', () async {
+    Future<String> error(IEvaluationContext? host) async {
+      final engine = await engineFor(r4Validation, cache, host: host);
+      try {
+        await engine.check(
+          'app',
+          resourceType: 'Patient',
+          context: 'Patient',
+          expressionString: 'nosuchname',
+        );
+        return 'no error';
+      } on Object catch (e) {
+        return e.toString();
+      }
+    }
+
+    expect(
+      await error(
+        ValidatorHostServices.validating(
+          model: r4Validation,
+          resourceCache: cache,
+        ),
+      ),
+      await error(null),
+    );
+  });
+
+  group('R5: what cannot be answered is empty', () {
+    Future<List<String>> evaluateR5(String expression) async {
+      final empty = CanonicalResourceCache();
+      final engine = await engineFor(
+        r5Validation,
+        empty,
+        host: ValidatorHostServices.validating(
+          model: r5Validation,
+          resourceCache: empty,
+        ),
+      );
+      final result = await engine.evaluate(
+        JsonNode.resource(example),
+        engine.parse(expression),
+      );
+      return [for (final n in result) n.primitiveValue ?? n.fhirType];
+    }
+
+    test('a profile that cannot be found', () async {
+      expect(await evaluateR5("conformsTo('$born')"), isEmpty);
+    });
+    test('more than one item', () async {
+      expect(await evaluateR5("name.conformsTo('$born')"), isEmpty);
     });
   });
 
   group('a constraint that asks conformsTo() during a validation', () {
     const engine = FhirValidationEngine(r4Validation);
-    Future<List<String>> errors(Map<String, dynamic> resource) async {
+    Future<List<String>> errors(
+      Map<String, dynamic> resource, [
+      String profile = asksBorn,
+    ]) async {
       final results = await engine.validateFhirMap(
         structureToValidate: resource,
-        structureDefinition: await cache.getStructureDefinition(asksBorn),
+        structureDefinition: await cache.getStructureDefinition(profile),
         resourceCache: cache,
       );
       return [
@@ -258,6 +406,20 @@ void main() {
       expect(await errors(example), isEmpty);
     });
 
+    test('one that asks itself is reported, not looped on', () async {
+      final watch = Stopwatch()..start();
+      expect(
+        await errors(example, asksItself),
+        contains(
+          allOf(
+            contains('self-1 could not be evaluated'),
+            contains('asks itself again'),
+          ),
+        ),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    });
+
     test('fails for a Patient that does not', () async {
       expect(
         await errors(withoutBirthDate()),
@@ -266,3 +428,11 @@ void main() {
     });
   });
 }
+
+/// The error conformsTo() gives before R5 for a profile that cannot be
+/// found (fhir_path funcConformsTo: UNABLE_TO_RESOLVE_ with the url).
+Matcher _unresolvable(String url) => isA<PathEngineException>().having(
+  (e) => e.toString(),
+  'message',
+  allOf(contains('UNABLE_TO_RESOLVE_'), contains(url)),
+);

@@ -6,6 +6,7 @@ import 'package:fhir_path/fhir_path.dart'
     show ConceptIndex, FHIRPathEngine, codeInFilter, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
 import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
+import 'package:fhir_validation/src/utils/defined_json_node.dart';
 import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
 import 'package:fhir_validation/src/validation/internal_references.dart';
@@ -269,52 +270,24 @@ Future<bool?> profileConformance({
   required ResourceCache resourceCache,
   required FhirNode item,
   required String url,
-}) async {
-  // Every StructureDefinition read with its snapshot, as a validation reads
-  // them (FhirValidationEngine).
-  final cache = SnapshotResourceCache.over(resourceCache, model);
-  final node = _astOf(model, item);
-  if (node is! ObjectNode) {
-    final walker = _Walker(
-      model,
-      cache,
-      ObjectNode(),
-      ValidationResults(),
-      InstanceCheck.values.toSet(),
-    );
-    return await walker.definitionsAt(url) == null ? null : false;
-  }
-  return _Walker(
-    model,
-    cache,
-    node,
-    ValidationResults(),
-    InstanceCheck.values.toSet(),
-  )._conformsToNode(node, url);
-}
+}) => _Walker(
+  model,
+  // Every StructureDefinition read with its snapshot, as a validation
+  // reads them (FhirValidationEngine).
+  SnapshotResourceCache.over(resourceCache, model),
+  ObjectNode(),
+  ValidationResults(),
+  InstanceCheck.values.toSet(),
+)._conformsToItem(item, url);
 
-/// [item] as the JSON tree the walker reads, its root path its type (as
-/// FhirValidationEngine parses a resource), or null for a value with no
-/// JSON form.
-Node? _astOf(ValidationModel<FhirNode> model, FhirNode item) {
-  Object? json;
-  if (item is JsonNode) {
-    json = item.value;
-  } else if (item.isResource) {
-    json = model.toJson(item);
-  } else if (item.isPrimitive) {
-    json = item.primitiveValue;
-  } else {
-    // Every class of the FHIR models has toJson (FhirBase); a node without
-    // one throws, and the engine reports the expression as not evaluated.
-    json = (item as dynamic).toJson();
-  }
-  if (json == null) return null;
-  final type =
-      json is Map && json['resourceType'] is String
-          ? json['resourceType'] as String
-          : item.fhirType;
-  return parse(fhirJsonEncode(() => json), Settings(), type);
+/// [item] as JSON: a typed primitive as its `value` and `_value` (FhirBase
+/// toJson), a JsonNode's own value, any other class's toJson.
+Object? _jsonOfItem(ValidationModel<FhirNode> model, FhirNode item) {
+  if (item is JsonNode) return item.value;
+  if (item.isResource) return model.toJson(item);
+  // Every class of the FHIR models has toJson (FhirBase); a node without
+  // one throws, and the engine reports the expression as not evaluated.
+  return (item as dynamic).toJson();
 }
 
 class _Walker {
@@ -714,11 +687,7 @@ class _Walker {
       _engines.engine ??= engineFor(
         m,
         cache,
-        host: ValidatorHostServices((item, url) async {
-          final node = _astOf(m, item);
-          if (node is ObjectNode) return _conformsToNode(node, url);
-          return await definitionsAt(url) == null ? null : false;
-        }),
+        host: ValidatorHostServices(_conformsToItem),
       ),
     null => null,
   };
@@ -4445,30 +4414,109 @@ class _Walker {
     return at;
   }
 
-  /// conformsTo() over [node], a value FHIRPath reached and the walker
-  /// read again (its own root): null when [url] names no StructureDefinition
-  /// with a root element, which [_conformsTo] answers false.
-  Future<bool?> _conformsToNode(ObjectNode node, String url) async {
+  /// conformsTo() for a FHIRPath host: whether [item] conforms to the
+  /// StructureDefinition at [url], walked again from its JSON as its own
+  /// root (HL7 InstanceValidator.conformsToStructureDefinition 7.0.10:
+  /// `new ValidationContext(appContext, e)`). Null when [url] names no
+  /// StructureDefinition with a root element. Throws
+  /// [ConformanceUncheckable] when the profile was found but the item
+  /// cannot be checked against it.
+  Future<bool?> _conformsToItem(FhirNode item, String url) async {
     final definitions = await definitionsAt(url);
     if (definitions == null || rootOf(definitions) == null) return null;
-    final isResource = node.children.any(
-      (p) => p.key?.value == 'resourceType',
-    );
-    // HL7's validateResource (InstanceValidator 7.0.10, line 9282) first
-    // checks the item is of the profile's type
-    // (VALIDATION_VAL_PROFILE_WRONGTYPE), for an element as for a
-    // resource; resource() makes that check, an element's is made here
-    // (its root path is its type, _astOf).
-    if (!isResource) {
-      // A part of plain JSON is typed by its element's name only (JsonNode:
-      // `name`, not HumanName); with no definition for that, the item
-      // cannot be checked, which is not the same as failing.
-      if (await definitionsOf(node.path) == null) return null;
-      final sd = await cache.getStructureDefinition(url);
-      final type = sd?.getChildByName('type')?.primitiveValue;
-      if (type != null && type != node.path) return false;
+    final sd = await cache.getStructureDefinition(url);
+    final profileType = sd?.getChildByName('type')?.primitiveValue;
+    final json = _jsonOfItem(model!, item);
+    // A profile whose constraints ask the same question of the same item
+    // would ask it again forever (no rule in the spec; HL7's validator has
+    // no guard either).
+    final question = '$url\n${fhirJsonEncode(() => json)}';
+    if (!_engines.asking.add(question)) {
+      throw _engines.cycle = ConformanceUncheckable(
+        'conformsTo($url) asks itself again about the same '
+        '${item.fhirType} while answering it',
+      );
     }
-    return _conformsTo(node, url, within: isResource ? node : null);
+    try {
+      if (item.isPrimitive) {
+        return await _primitiveConforms(item, json, url, sd, profileType);
+      }
+      final isResource = json is Map && json['resourceType'] is String;
+      final type = isResource ? json['resourceType'] as String : item.fhirType;
+      final node = parse(fhirJsonEncode(() => json), Settings(), type);
+      if (node is! ObjectNode) {
+        throw ConformanceUncheckable(
+          'conformsTo($url) cannot check ${item.fhirType}: not an object',
+        );
+      }
+      if (!isResource) {
+        // A part of plain JSON is typed by its element's name only
+        // (JsonNode: `name`, not HumanName); a backbone element by a name
+        // of the model's (PatientContact). With no definition of that type
+        // the item cannot be walked.
+        if (await definitionsOf(type) == null) {
+          throw ConformanceUncheckable(
+            'conformsTo($url) cannot check $type: no definition of that type',
+          );
+        }
+        // HL7's validateResource (InstanceValidator 7.0.10, line 9282)
+        // first checks the item is of the profile's type
+        // (VALIDATION_VAL_PROFILE_WRONGTYPE), for an element as for a
+        // resource; resource() makes that check for a resource.
+        if (profileType != null && profileType != type) return false;
+      }
+      final conforms = await _conformsTo(node, url, within: node);
+      // The walk reports what its constraints could not evaluate as errors,
+      // so a question asked again inside it would read as a failure: it is
+      // passed out instead, to whoever first asked.
+      final cycle = _engines.cycle;
+      if (cycle != null) throw cycle;
+      return conforms;
+    } finally {
+      _engines.asking.remove(question);
+      if (_engines.asking.isEmpty) _engines.cycle = null;
+    }
+  }
+
+  /// A primitive against [sd]: of its type (VALIDATION_VAL_PROFILE_WRONGTYPE)
+  /// and a valid value of that type. One that carries extensions cannot be
+  /// checked: taken out of its resource, where each may be used (an
+  /// extension's context, patient-birthTime only on Patient.birthDate)
+  /// cannot be judged. Nor can a primitive of plain JSON (no FHIR type), or
+  /// one against a profile that constrains its type further.
+  Future<bool> _primitiveConforms(
+    FhirNode item,
+    Object? json,
+    String url,
+    FhirNode? sd,
+    String? profileType,
+  ) async {
+    // Plain JSON types a primitive by its JSON value (`string` for a date):
+    // its FHIR type is not known, so it cannot be checked.
+    if (item is JsonNode && item is! DefinedJsonNode) {
+      throw ConformanceUncheckable(
+        'conformsTo($url) cannot check a primitive of plain JSON: its FHIR '
+        'type is not known',
+      );
+    }
+    if (profileType != item.fhirType) return false;
+    if (sd?.getChildByName('derivation')?.primitiveValue == 'constraint') {
+      throw ConformanceUncheckable(
+        'conformsTo($url) cannot check a ${item.fhirType} against a profile '
+        'that constrains its type',
+      );
+    }
+    final value = json is Map ? json['value'] : json;
+    final extensions = json is Map ? json['_value'] : null;
+    if (extensions != null) {
+      throw ConformanceUncheckable(
+        'conformsTo($url) cannot check a ${item.fhirType} that carries '
+        'extensions: out of its resource, where each may be used cannot be '
+        'judged',
+      );
+    }
+    if (value == null) return false;
+    return model!.isValidPrimitive(item.fhirType, value);
   }
 
   /// Whether [node] conforms to the profile at [url]: walked against it, as
@@ -5282,6 +5330,13 @@ const _buildExtensions = {
 /// The FHIRPath engine one run shares, once made.
 class _Engine {
   Future<FHIRPathEngine>? engine;
+
+  /// The conformsTo() questions being answered (url and item), so one
+  /// asked again while it is answered is caught.
+  final Set<String> asking = {};
+
+  /// The question found asked again, while the ones around it unwind.
+  ConformanceUncheckable? cycle;
 }
 
 /// Java's Character.isWhitespace, which commons-lang StringUtils.isBlank

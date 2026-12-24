@@ -55,8 +55,8 @@ class ValidatorHostServices implements IEvaluationContext {
     String url,
   ) => check(item, url);
 
-  // No constant of its own: the engine reports an explicit %name it does
-  // not know as it does with no host.
+  // No constant of its own: null, and the engine answers as with no host
+  // (an explicit %name it does not know is an unknown constant).
   @override
   List<FhirNode>? resolveConstant(
     FHIRPathEngine? engine,
@@ -67,15 +67,12 @@ class ValidatorHostServices implements IEvaluationContext {
   ) => null;
 
   @override
-  TypeDetails resolveConstantType(
+  TypeDetails? resolveConstantType(
     FHIRPathEngine engine,
     Object appContext,
     String name,
     bool explicitConstant,
-  ) =>
-      throw engine.fpContext.makeException(null, 'FHIRPATH_UNKNOWN_CONSTANT', [
-        name,
-      ]);
+  ) => null;
 
   // Not handled: the engine's own log.
   @override
@@ -88,33 +85,24 @@ class ValidatorHostServices implements IEvaluationContext {
     String functionName,
   ) => null;
 
+  // Null: the engine answers as with no host.
   @override
-  TypeDetails checkFunction(
+  TypeDetails? checkFunction(
     FHIRPathEngine engine,
     Object appContext,
     String functionName,
     TypeDetails focus,
     List<TypeDetails> parameters,
-  ) =>
-      throw engine.fpContext.makeException(
-        null,
-        'FHIRPATH_NO_HOST_SERVICES',
-        ['Custom Function'],
-      );
+  ) => null;
 
   @override
-  List<FhirNode> executeFunction(
+  List<FhirNode>? executeFunction(
     FHIRPathEngine engine,
     Object? appContext,
     List<FhirNode> focus,
     String? functionName,
     List<List<FhirNode>> parameters,
-  ) =>
-      throw engine.fpContext.makeException(
-        null,
-        'FHIRPATH_NO_HOST_SERVICES',
-        ['Custom Function'],
-      );
+  ) => null;
 
   // Nothing beyond what the engine finds itself (contained resources, the
   // Bundle's entries).
@@ -133,4 +121,18 @@ class ValidatorHostServices implements IEvaluationContext {
     Object? appContext,
     String url,
   ) => engine.fpContext.worker.fetchValueSet(url);
+}
+
+/// The profile conformsTo() names was found, but the item cannot be checked
+/// against it: a question with no answer, which is not the same as failing.
+/// The engine reports the expression as not evaluated.
+class ConformanceUncheckable implements Exception {
+  /// Why the item cannot be checked.
+  ConformanceUncheckable(this.message);
+
+  /// Why the item cannot be checked.
+  final String message;
+
+  @override
+  String toString() => 'ConformanceUncheckable: $message';
 }

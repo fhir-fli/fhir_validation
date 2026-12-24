@@ -16,9 +16,22 @@
   CanonicalResourceCache holds only what was put in it, so it works
   offline; an OnlineResourceCache also fetches what it does not hold. A
   profile that cannot be found is never answered false: conformsTo() is
-  an error before R5 and empty from R5 (fhir_path). A part of plain JSON
-  with no type of its own (JsonNode names it after its element) cannot be
-  checked either.
+  an error before R5 and empty from R5 (fhir_path).
+- The item is walked from its JSON as its own root (HL7: `new
+  ValidationContext(appContext, e)`). A primitive is checked for its type
+  and its value. When the profile was found but the item cannot be
+  checked, conformsTo() throws `ConformanceUncheckable` (reported as
+  "could not be evaluated" in a validation), never false: a part of plain
+  JSON or a backbone element, which have no type with a definition; a
+  primitive of plain JSON (JsonNode types it by its JSON value); a
+  primitive that carries extensions, because out of its resource where
+  each extension may be used cannot be judged; a primitive against a
+  profile that constrains its type; and a profile whose constraints ask the same
+  question of the same item again, which would never finish (HL7's
+  validator has no guard; the spec says nothing).
+- The host leaves everything else as with no host: constants, custom
+  functions, resolve(), memberOf() value sets, trace(), and check()'s
+  type checking.
 - Not done: HL7's conformsToProfile also takes an ImplementationGuide url
   or package id ("an extension to conformsTo() in the FHIR
   specification"). HL7's validator suite case conformsto-ig uses only
