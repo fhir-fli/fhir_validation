@@ -29,9 +29,9 @@ dev_dependencies:
   # version's FHIRPath binding, which the JSON test model has none of.
   # Typed definitions (a StructureDefinition built by the R4B model), which
   # a cache may hold in place of JSON ones.
-  fhir_r4: ^0.16.0
-  fhir_r4_validation: ^0.16.0
+  fhir_r4: ^0.17.0
+  fhir_r4_validation: ^0.17.0
   # The R5 model, for HL7's validator test suite (tool/hl7_test_cases).
-  fhir_r5_validation: ^0.16.0
+  fhir_r5_validation: ^0.17.0
   test: ^1.29.0
   very_good_analysis: ^10.1.0
