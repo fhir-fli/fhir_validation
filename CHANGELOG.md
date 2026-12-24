@@ -1,5 +1,44 @@
 # fhir_validation
 
+## [0.13.30]
+
+- conformsTo() works: requires fhir_path 0.16.0, whose host may answer it
+  by validating. A constraint that asks `conformsTo(url)` during a
+  validation is evaluated by validating the item against that profile, as
+  HL7's InstanceValidator answers it (conformsToProfile, 7.0.10): it
+  conforms when there are no errors. Before, every such constraint was
+  reported as "could not be evaluated" (no host). An item of another type
+  than the profile's does not conform (HL7 VALIDATION_VAL_PROFILE_WRONGTYPE).
+- `ValidatorHostServices.validating(model:, resourceCache:)` gives the same
+  answer to any FHIRPath engine outside a validation (for example
+  `FHIRPathEngine.create(worker, host)`), and `profileConformance()` asks
+  it directly. Profiles are found through the ResourceCache given: a
+  CanonicalResourceCache holds only what was put in it, so it works
+  offline; an OnlineResourceCache also fetches what it does not hold. A
+  profile that cannot be found is never answered false: conformsTo() is
+  an error before R5 and empty from R5 (fhir_path).
+- The item is walked from its JSON as its own root (HL7: `new
+  ValidationContext(appContext, e)`). A primitive is checked for its type
+  and its value. When the profile was found but the item cannot be
+  checked, conformsTo() throws `ConformanceUncheckable` (reported as
+  "could not be evaluated" in a validation), never false: a part of plain
+  JSON or a backbone element, which have no type with a definition; a
+  primitive of plain JSON (JsonNode types it by its JSON value); a
+  primitive that carries extensions, because out of its resource where
+  each extension may be used cannot be judged; a primitive against a
+  profile that constrains its type; and a profile whose constraints ask the same
+  question of the same item again, which would never finish (HL7's
+  validator has no guard; the spec says nothing).
+- The host leaves everything else as with no host: constants, custom
+  functions, resolve(), memberOf() value sets, trace(), and check()'s
+  type checking.
+- Not done: HL7's conformsToProfile also takes an ImplementationGuide url
+  or package id ("an extension to conformsTo() in the FHIR
+  specification"). HL7's validator suite case conformsto-ig uses only
+  that form: its 14 constraints are still not evaluated, now reported as
+  a profile that cannot be found; no verdict in the suite's 1,473 steps
+  changed.
+
 ## [0.13.29]
 
 - An extension used on one element more often than its own definition's
