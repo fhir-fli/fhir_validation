@@ -5,6 +5,7 @@ import 'package:fhir_node/fhir_node.dart';
 import 'package:fhir_path/fhir_path.dart'
     show ConceptIndex, FHIRPathEngine, codeInFilter, typeCodeCanonical;
 import 'package:fhir_validation/fhir_validation.dart';
+import 'package:fhir_validation/src/snapshot/snapshot_cache.dart';
 import 'package:fhir_validation/src/utils/json_type_name.dart';
 import 'package:fhir_validation/src/validation/fixed_value.dart';
 import 'package:fhir_validation/src/validation/internal_references.dart';
@@ -249,6 +250,72 @@ Future<void> walkResource({
   allowComments: allowComments,
   containedPolicy: containedPolicy,
 ).resource(node, structureDefinition: structureDefinition, root: true);
+
+/// Whether [item] conforms to the StructureDefinition at [url]: walked
+/// against it with every check, it has no errors. Null when [url] names no
+/// StructureDefinition [resourceCache] can find (or one with no root
+/// element): offline, or not among its resources. HL7's
+/// InstanceValidator.conformsToProfile (7.0.10) validates the item against
+/// the profile and answers whether there were no errors; it throws
+/// UNABLE_TO_RESOLVE_ for a profile it cannot find, which the FHIRPath
+/// engine does from null (fhir_path 0.16.0 funcConformsTo).
+///
+/// For a FHIRPath host outside a validation run (ValidatorHostServices).
+/// HL7's conformsToProfile also takes an ImplementationGuide's url or
+/// package id, "an extension to conformsTo() in the FHIR specification";
+/// that is not done here.
+Future<bool?> profileConformance({
+  required ValidationModel<FhirNode> model,
+  required ResourceCache resourceCache,
+  required FhirNode item,
+  required String url,
+}) async {
+  // Every StructureDefinition read with its snapshot, as a validation reads
+  // them (FhirValidationEngine).
+  final cache = SnapshotResourceCache.over(resourceCache, model);
+  final node = _astOf(model, item);
+  if (node is! ObjectNode) {
+    final walker = _Walker(
+      model,
+      cache,
+      ObjectNode(),
+      ValidationResults(),
+      InstanceCheck.values.toSet(),
+    );
+    return await walker.definitionsAt(url) == null ? null : false;
+  }
+  return _Walker(
+    model,
+    cache,
+    node,
+    ValidationResults(),
+    InstanceCheck.values.toSet(),
+  )._conformsToNode(node, url);
+}
+
+/// [item] as the JSON tree the walker reads, its root path its type (as
+/// FhirValidationEngine parses a resource), or null for a value with no
+/// JSON form.
+Node? _astOf(ValidationModel<FhirNode> model, FhirNode item) {
+  Object? json;
+  if (item is JsonNode) {
+    json = item.value;
+  } else if (item.isResource) {
+    json = model.toJson(item);
+  } else if (item.isPrimitive) {
+    json = item.primitiveValue;
+  } else {
+    // Every class of the FHIR models has toJson (FhirBase); a node without
+    // one throws, and the engine reports the expression as not evaluated.
+    json = (item as dynamic).toJson();
+  }
+  if (json == null) return null;
+  final type =
+      json is Map && json['resourceType'] is String
+          ? json['resourceType'] as String
+          : item.fhirType;
+  return parse(fhirJsonEncode(() => json), Settings(), type);
+}
 
 class _Walker {
   _Walker(
@@ -644,7 +711,15 @@ class _Walker {
 
   Future<FHIRPathEngine>? get _engine => switch (model) {
     final ValidationModel<FhirNode> m =>
-      _engines.engine ??= engineFor(m, cache),
+      _engines.engine ??= engineFor(
+        m,
+        cache,
+        host: ValidatorHostServices((item, url) async {
+          final node = _astOf(m, item);
+          if (node is ObjectNode) return _conformsToNode(node, url);
+          return await definitionsAt(url) == null ? null : false;
+        }),
+      ),
     null => null,
   };
 
@@ -4370,13 +4445,39 @@ class _Walker {
     return at;
   }
 
+  /// conformsTo() over [node], a value FHIRPath reached and the walker
+  /// read again (its own root): null when [url] names no StructureDefinition
+  /// with a root element, which [_conformsTo] answers false.
+  Future<bool?> _conformsToNode(ObjectNode node, String url) async {
+    final definitions = await definitionsAt(url);
+    if (definitions == null || rootOf(definitions) == null) return null;
+    final isResource = node.children.any(
+      (p) => p.key?.value == 'resourceType',
+    );
+    // HL7's validateResource (InstanceValidator 7.0.10, line 9282) first
+    // checks the item is of the profile's type
+    // (VALIDATION_VAL_PROFILE_WRONGTYPE), for an element as for a
+    // resource; resource() makes that check, an element's is made here
+    // (its root path is its type, _astOf).
+    if (!isResource) {
+      // A part of plain JSON is typed by its element's name only (JsonNode:
+      // `name`, not HumanName); with no definition for that, the item
+      // cannot be checked, which is not the same as failing.
+      if (await definitionsOf(node.path) == null) return null;
+      final sd = await cache.getStructureDefinition(url);
+      final type = sd?.getChildByName('type')?.primitiveValue;
+      if (type != null && type != node.path) return false;
+    }
+    return _conformsTo(node, url, within: isResource ? node : null);
+  }
+
   /// Whether [node] conforms to the profile at [url]: walked against it, as
   /// HL7's conformsTo validates it, it has no errors.
   /// HL7's conformsToProfile (InstanceValidator 7.0.2, line 431) hands a
   /// resource to validateResource, which reports a profile for another
   /// type (VALIDATION_VAL_PROFILE_WRONGTYPE, line 9025) and checks the
   /// resource's own profiles; [resource] does both.
-  Future<bool> _conformsTo(Node node, String url) async {
+  Future<bool> _conformsTo(Node node, String url, {ObjectNode? within}) async {
     if (node is! ObjectNode) return false;
     final definitions = await definitionsAt(url);
     final first = definitions == null ? null : rootOf(definitions);
@@ -4390,7 +4491,7 @@ class _Walker {
         _Walker(
             model,
             cache,
-            root,
+            within ?? root,
             scratch,
             checks,
             containedPolicy: containedPolicy,

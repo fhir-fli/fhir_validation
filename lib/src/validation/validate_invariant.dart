@@ -421,11 +421,16 @@ bool _aPartWasReported(Node node, ValidationResults results) {
 /// constraint with it, as HL7's InstanceValidator keeps one FHIRPathEngine
 /// (its `fpe`) for the whole validation; one was built for every
 /// constraint.
+///
+/// [host] answers conformsTo() (ValidatorHostServices); without one the
+/// engine cannot evaluate it.
 Future<FHIRPathEngine> engineFor(
   ValidationModel<FhirNode> model,
-  ResourceCache resourceCache,
-) => FHIRPathEngine.create(
+  ResourceCache resourceCache, {
+  IEvaluationContext? host,
+}) => FHIRPathEngine.create(
   FhirWorkerContext(binding: model.pathBinding, resourceCache: resourceCache),
+  host,
 );
 
 Future<bool> _evaluateConstraint(

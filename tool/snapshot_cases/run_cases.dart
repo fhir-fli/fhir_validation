@@ -224,19 +224,19 @@ class _Host implements IEvaluationContext {
   ) => throw UnimplementedError();
 
   @override
-  bool conformsToProfile(
+  Future<bool?> conformsToProfile(
     FHIRPathEngine engine,
-    Object appContext,
+    Object? appContext,
     FhirNode item,
     String url,
   ) => throw UnimplementedError();
 
   @override
-  FhirNode? resolveValueSet(
+  Future<FhirNode?> resolveValueSet(
     FHIRPathEngine engine,
     Object? appContext,
     String url,
-  ) => null;
+  ) async => null;
 }
 
 /// Where [d] is in the snapshot, by element id.

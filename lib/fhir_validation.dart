@@ -35,4 +35,5 @@ export 'src/validation/validate_invariant.dart';
 export 'src/validation/validate_questionnaire_response.dart';
 export 'src/validation/validate_structure.dart';
 export 'src/validation/validation_results.dart';
+export 'src/validation/validator_host_services.dart';
 export 'src/validation_model.dart';
