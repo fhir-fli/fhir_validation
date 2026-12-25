@@ -874,6 +874,9 @@ class _Walker {
     if (definition != null && _does(InstanceCheck.structure)) {
       await _checkAdditionalResource(node, definition, resourceDefinition);
     }
+    if (_does(InstanceCheck.structure)) {
+      _checkResourceId(node, definitions, definition);
+    }
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
     // checked
@@ -898,6 +901,40 @@ class _Walker {
     }
     // Not for a reference's target (validateResource, forReference).
     if (refsInto == null && _does(InstanceCheck.invariants)) _orphans(node);
+  }
+
+  /// HL7's validateResource on a resource's own id, the element whose
+  /// definition's base is Resource.id, for a resource that is not a logical
+  /// model: longer than 64 characters, Resource_RES_ID_Malformed_Length;
+  /// otherwise failing FormatUtilities.isValidId (RegexConstants.ID_REGEX,
+  /// `[A-Za-z0-9\-\.]{1,64}`), Resource_RES_ID_Malformed_Chars
+  /// (InstanceValidator and Messages.properties, org.hl7.fhir.core master,
+  /// read 2026-12-25). The models keep any id text, as Java's IdType does.
+  void _checkResourceId(
+    ObjectNode node,
+    Definitions definitions,
+    FhirNode? definition,
+  ) {
+    if (definition?.getChildByName('kind')?.primitiveValue == 'logical') {
+      return;
+    }
+    if (definitions.ordered.isEmpty) return;
+    final id = _propertyNode(node, 'id');
+    if (id is! LiteralNode || id.value is! String) return;
+    final value = id.value as String;
+    final element =
+        definitions.elements['${definitions.ordered.first.path}.id'];
+    final base =
+        element?.node
+            .getChildByName('base')
+            ?.getChildByName('path')
+            ?.primitiveValue;
+    if (base != 'Resource.id' && element?.path != 'Resource.id') return;
+    if (value.length > 64) {
+      _error(id, 'Invalid Resource id: Too long (${value.length} chars)', null);
+    } else if (!RegExp(r'^[A-Za-z0-9\-\.]{1,64}$').hasMatch(value)) {
+      _error(id, "Invalid Resource id: Invalid Characters ('$value')", null);
+    }
   }
 
   /// dom-3, as HL7 enforces it in code in place of its expression
