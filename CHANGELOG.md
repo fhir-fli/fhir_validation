@@ -1,5 +1,16 @@
 # fhir_validation
 
+## [0.13.31]
+
+- A resource's own id is checked as HL7's InstanceValidator checks it
+  (validateResource; org.hl7.fhir.core, read 2026-12-25): longer than 64
+  characters is "Invalid Resource id: Too long (N chars)", otherwise one
+  that breaks the id rule `[A-Za-z0-9\-\.]{1,64}` is "Invalid Resource id:
+  Invalid Characters ('x')". Before, nothing reported it. fhir_r4/r5/r6
+  0.18.0 read such an id without refusing it, as HL7's Java models do, so
+  the validator is where it is reported.
+- Tests require fhir_r4 / fhir_r4_validation / fhir_r5_validation 0.18.0.
+
 ## [0.13.30]
 
 - conformsTo() works: requires fhir_path 0.16.0, whose host may answer it
