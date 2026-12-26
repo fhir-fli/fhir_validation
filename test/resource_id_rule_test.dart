@@ -71,4 +71,46 @@ void main() {
     expect(found, hasLength(1));
     expect(found.single, endsWith("Invalid Characters ('o_1')"));
   });
+
+  test('an id with only _id is reported as null, as HL7 reports it', () async {
+    expect(
+      await idErrors({
+        'resourceType': 'Patient',
+        '_id': {
+          'extension': [
+            {'url': 'http://example.org/x', 'valueString': 'y'},
+          ],
+        },
+      }),
+      hasLength(1),
+    );
+  });
+
+  test('a numeric id is checked as its text', () async {
+    expect(await idErrors({'resourceType': 'Patient', 'id': 123}), isEmpty);
+  });
+
+  test('the id is checked when the profile is for another type', () async {
+    final r = await engine.validateFhirMap(
+      structureToValidate: patient('bad_id'),
+      structureDefinition: JsonNode.resource(
+        fhirJsonDecode(
+              File(
+                'test/fixtures/r4b/StructureDefinition-Organization.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>,
+      ),
+      resourceCache: cache,
+    );
+    final errors = [
+      for (final d in r.toJson()['error'] as List<ValidationDiagnostics>)
+        d.diagnostics,
+    ];
+    expect(
+      errors,
+      contains("Invalid Resource id: Invalid Characters ('bad_id')"),
+    );
+    expect(errors.any((e) => e.startsWith('Specified profile type')), isTrue);
+  });
 }

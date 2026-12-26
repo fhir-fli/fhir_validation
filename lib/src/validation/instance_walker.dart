@@ -851,6 +851,11 @@ class _Walker {
         return;
       }
     }
+    // HL7's validateResource checks the resource's own id before it
+    // compares the profile's type with the resource's.
+    if (_does(InstanceCheck.structure)) {
+      await _checkResourceId(node, readAs, named);
+    }
     // HL7's validateResource: a profile for another type than the one the
     // resource is read as is reported (VALIDATION_VAL_PROFILE_WRONGTYPE,
     // checkResourceName: its type, or the type's last url segment) and
@@ -873,9 +878,6 @@ class _Walker {
     }
     if (definition != null && _does(InstanceCheck.structure)) {
       await _checkAdditionalResource(node, definition, resourceDefinition);
-    }
-    if (_does(InstanceCheck.structure)) {
-      _checkResourceId(node, definitions, definition);
     }
     // HL7's start(): startInner reports a definition with no snapshot and
     // validates nothing against it; the resource's profiles are still
@@ -910,18 +912,19 @@ class _Walker {
   /// `[A-Za-z0-9\-\.]{1,64}`), Resource_RES_ID_Malformed_Chars
   /// (InstanceValidator and Messages.properties, org.hl7.fhir.core master,
   /// read 2026-12-25). The models keep any id text, as Java's IdType does.
-  void _checkResourceId(
+  Future<void> _checkResourceId(
     ObjectNode node,
-    Definitions definitions,
-    FhirNode? definition,
-  ) {
-    if (definition?.getChildByName('kind')?.primitiveValue == 'logical') {
-      return;
-    }
-    if (definitions.ordered.isEmpty) return;
-    final id = _propertyNode(node, 'id');
-    if (id is! LiteralNode || id.value is! String) return;
-    final value = id.value as String;
+    String readAs,
+    FhirNode? named,
+  ) async {
+    // The element's own structure (the type the resource is read as), as
+    // HL7's element.getProperty().getStructure(), not the profile.
+    final own =
+        named ?? await cache.getStructureDefinition(typeCodeCanonical(readAs));
+    if (own?.getChildByName('kind')?.primitiveValue == 'logical') return;
+    final definitions =
+        named != null ? Definitions.of(named) : await definitionsOf(readAs);
+    if (definitions == null || definitions.ordered.isEmpty) return;
     final element =
         definitions.elements['${definitions.ordered.first.path}.id'];
     final base =
@@ -930,9 +933,19 @@ class _Walker {
             ?.getChildByName('path')
             ?.primitiveValue;
     if (base != 'Resource.id' && element?.path != 'Resource.id') return;
-    if (value.length > 64) {
+    // HL7's JsonParser makes the id element from `id` or from `_id` alone;
+    // its primitiveValue is the JSON value's text, null with only `_id`,
+    // and FormatUtilities.isValidId(null) is false.
+    final id = _propertyNode(node, 'id') ?? _propertyNode(node, '_id');
+    if (id == null) return;
+    final value = switch (id) {
+      LiteralNode(:final value) when value != null => '$value',
+      _ => null,
+    };
+    if (value != null && value.length > 64) {
       _error(id, 'Invalid Resource id: Too long (${value.length} chars)', null);
-    } else if (!RegExp(r'^[A-Za-z0-9\-\.]{1,64}$').hasMatch(value)) {
+    } else if (value == null ||
+        !RegExp(r'^[A-Za-z0-9\-\.]{1,64}$').hasMatch(value)) {
       _error(id, "Invalid Resource id: Invalid Characters ('$value')", null);
     }
   }
